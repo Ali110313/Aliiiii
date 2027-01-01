@@ -85,10 +85,10 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     }
 
     fun startLive() {
-        if (!micGranted) { status = "ابتدا مجوز میکروفون را صادر کنید."; return }
+        if (!micGranted) { status = "درخواست دسترسی میکروفون نمایش داده می‌شود؛ اجازه را انتخاب کنید و دوباره شروع شنیدن را بزنید."; requestMic(); return }
         if (!consentConfirmed) { status = "ابتدا تأیید کنید که مجوز سازمانی و اطلاع‌رسانی/رضایت لازم برای استفاده از مکالمه را دارید."; return }
         if (recognizer == null) {
-            status = "تشخیص گفتار آفلاین فارسی روی این گوشی/سرویس در دسترس نیست. برای حفظ محرمانگی، به سرویس آنلاین جایگزین وصل نمی‌شویم؛ متن را دستی وارد کنید."
+            status = "مجوز میکروفون موجود است، اما سرویس تشخیص گفتار آفلاین روی این گوشی در دسترس نیست. برای حفظ محرمانگی به سرویس ابری وصل نمی‌شویم؛ باید موتور فارسی سازگار نصب شود."
             return
         }
         listening = true
@@ -110,12 +110,16 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 override fun onEndOfSpeech() { status = "در حال تکمیل تشخیص گفتار…" }
                 override fun onError(error: Int) {
                     if (!listening) return
-                    status = if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        "گفتاری تشخیص داده نشد؛ دوباره گوش می‌دهم…"
-                    } else {
-                        "وقفه در تشخیص گفتار (کد $error)؛ تلاش مجدد…"
+                    status = when (error) {
+                        SpeechRecognizer.ERROR_AUDIO -> "خطای ورودی صدا؛ میکروفون را بررسی کنید."
+                        SpeechRecognizer.ERROR_CLIENT -> "سرویس تشخیص گفتار درخواست را رد کرد؛ سرویس گفتار گوشی را بررسی کنید."
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "مجوز میکروفون صادر نشده است."
+                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "سرویس تشخیص گفتار پاسخ نداد؛ وضعیت بسته آفلاین فارسی را بررسی کنید."
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "گفتاری تشخیص داده نشد؛ دوباره تلاش می‌کنم."
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "سرویس تشخیص گفتار مشغول است؛ کمی صبر می‌کنم."
+                        else -> "خطای تشخیص گفتار با کد $error"
                     }
-                    handler.postDelayed({ beginSegment() }, 500)
+                    handler.postDelayed({ beginSegment() }, 1500)
                 }
                 override fun onResults(results: Bundle?) {
                     if (!listening) return
