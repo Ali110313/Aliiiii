@@ -16,51 +16,57 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import java.util.Locale
-import java.net.HttpURLConnection
-import java.net.URL
-import org.json.JSONObject
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 class MainActivity : ComponentActivity() {
-    private var permissionGranted by mutableStateOf(false)
-    private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        permissionGranted = it
-    }
+    private var micGranted by mutableStateOf(false)
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { micGranted = it }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        permissionGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         setContent {
             MaterialTheme {
-                CopilotScreen(permissionGranted, { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) })
+                OfflineCopilotScreen(
+                    micGranted = micGranted,
+                    requestMic = { micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun CopilotScreen(permissionGranted: Boolean, requestPermission: () -> Unit) {
+private fun OfflineCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    var customerText by remember { mutableStateOf("") }
+    var answer by remember { mutableStateOf("موضوع مشتری را بنویسید یا با میکروفون دیکته کنید؛ پاسخ پیشنهادی کاملاً روی گوشی تولید می‌شود.") }
+    var status by remember { mutableStateOf("آماده · موتور آفلاین فعال است") }
+    var category by remember { mutableStateOf("عمومی") }
+    var confidence by remember { mutableStateOf("—") }
+    var nextQuestions by remember { mutableStateOf(listOf<String>()) }
     var listening by remember { mutableStateOf(false) }
-    var transcript by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("آماده؛ برای آزمایش میکروفون شروع را بزنید.") }
-    var suggestion by remember { mutableStateOf("پس از دریافت متن، پاسخ پیشنهادی اینجا نمایش داده می‌شود.") }
-    var apiKey by remember { mutableStateOf("") }
-    var apiBase by remember { mutableStateOf("https://api.openai.com/v1/chat/completions") }
-    var model by remember { mutableStateOf("gpt-4o-mini") }
-    var aiBusy by remember { mutableStateOf(false) }
     val recognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
     }
     DisposableEffect(recognizer) { onDispose { recognizer?.destroy() } }
 
-    fun startListening() {
-        if (!permissionGranted) { status = "ابتدا مجوز میکروفون را صادر کنید."; return }
-        if (recognizer == null) { status = "سرویس تشخیص گفتار روی این گوشی در دسترس نیست."; return }
+    fun analyze(text: String) {
+        val result = OfflineBankAssistant.respond(text)
+        answer = result.reply
+        category = result.category
+        confidence = result.confidence
+        nextQuestions = result.questions
+        status = result.status
+    }
+
+    fun beginDictation() {
+        if (!micGranted) { status = "برای دیکته، مجوز میکروفون را صادر کنید."; return }
+        if (recognizer == null) { status = "سرویس تشخیص گفتار فارسی روی گوشی در دسترس نیست؛ متن را تایپ کنید."; return }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
@@ -68,168 +74,194 @@ private fun CopilotScreen(permissionGranted: Boolean, requestPermission: () -> U
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
         recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { status = "میکروفون فعال است؛ صحبت کنید." }
+            override fun onReadyForSpeech(params: Bundle?) { status = "میکروفون آماده است؛ صحبت کنید." }
             override fun onBeginningOfSpeech() { listening = true }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { listening = false; status = "پایان گفتار؛ برای جمله بعد دوباره شروع کنید." }
-            override fun onError(error: Int) {
-                listening = false
-                status = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH -> "گفتاری تشخیص داده نشد."
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "صدایی دریافت نشد یا مکث طولانی بود."
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "مجوز میکروفون صادر نشده است."
-                    else -> "تشخیص گفتار متوقف شد؛ کد خطا: " + error
-                }
-            }
+            override fun onEndOfSpeech() { listening = false; status = "دیکته پایان یافت؛ دکمه تحلیل را بزنید." }
+            override fun onError(error: Int) { listening = false; status = "دیکته انجام نشد (کد $error). متن را تایپ کنید یا دوباره تلاش کنید." }
             override fun onResults(results: Bundle?) {
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (text.isNotBlank()) {
-                    transcript = (transcript + "\n" + text).trim()
-                    suggestion = suggestReply(text)
-                }
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank()) customerText = (customerText + " " + spoken).trim()
                 listening = false
+                status = "متن دریافت شد؛ برای ساخت پاسخ تحلیل را بزنید."
             }
             override fun onPartialResults(partialResults: Bundle?) {
-                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (text.isNotBlank()) {
-                    status = "در حال تشخیص: " + text
-                    suggestion = suggestReply(text)
-                }
+                val spoken = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank()) status = "در حال تشخیص: $spoken"
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
-        try {
-            recognizer.startListening(intent)
-            listening = true
-            status = "در حال راه‌اندازی تشخیص گفتار…"
-        } catch (e: Exception) {
-            listening = false
-            status = "شروع میکروفون ممکن نشد: " + (e.localizedMessage ?: "خطای نامشخص")
-        }
+        try { recognizer.startListening(intent); listening = true; status = "در حال فعال‌سازی میکروفون…" }
+        catch (e: Exception) { listening = false; status = "شروع دیکته ممکن نشد؛ متن را تایپ کنید." }
     }
 
     Scaffold { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            Text("همراه تماس تجارت", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Right, modifier = Modifier.fillMaxWidth())
-            Text("نسخه آزمایشی ۰٫۱ · راهنمای مکالمه بانکی", style = MaterialTheme.typography.bodyMedium)
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-                Text(
-                    "محدودیت مهم: این نسخه فقط میکروفون را برای آزمایش گفتار می‌گیرد. اندروید معمولاً صدای داخلی تماس سیم‌کارت را به برنامه عادی نمی‌دهد و ممکن است هنگام تماس ورودی این برنامه را بی‌صدا کند. از آن برای ضبط یا شنود تماس واقعی استفاده نکنید.",
-                    modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium
-                )
-            }
-            Text("وضعیت: " + status, style = MaterialTheme.typography.bodyMedium)
-            Text("راهنمای سریع هنگام تماس", style = MaterialTheme.typography.titleMedium)
-            Text("چون این گوشی نمی‌تواند صدای تماس را به اپ بدهد، موضوع یا اعتراض مشتری را انتخاب کن تا متن پیشنهادی فوراً نمایش داده شود.", style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { suggestion = quickReply("مشتری درباره طرح ممتاز و شرایط تسهیلات سؤال دارد.") }, modifier = Modifier.weight(1f)) { Text("طرح ممتاز") }
-                OutlinedButton(onClick = { suggestion = quickReply("مشتری درباره باجت و شرایط خرید اقساطی سؤال دارد.") }, modifier = Modifier.weight(1f)) { Text("باجت") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { suggestion = quickReply("مشتری درباره همراه بانک و فعال‌سازی آن سؤال دارد.") }, modifier = Modifier.weight(1f)) { Text("همراه‌بانک") }
-                OutlinedButton(onClick = { suggestion = quickReply("مشتری درباره دستگاه کارتخوان و درگاه پرداخت سؤال دارد.") }, modifier = Modifier.weight(1f)) { Text("کارتخوان/درگاه") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { suggestion = quickReply("مشتری به هزینه‌ها و کارمزد اعتراض دارد.") }, modifier = Modifier.weight(1f)) { Text("هزینه و کارمزد") }
-                OutlinedButton(onClick = { suggestion = quickReply("مشتری اعتماد ندارد و درباره امنیت اطلاعات نگران است.") }, modifier = Modifier.weight(1f)) { Text("اعتماد/امنیت") }
-            }
-            if (!permissionGranted) {
-                Button(onClick = requestPermission, modifier = Modifier.fillMaxWidth()) { Text("اعطای مجوز میکروفون") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { startListening() }, enabled = !listening, modifier = Modifier.weight(1f)) { Text("شروع دریافت گفتار") }
-                OutlinedButton(onClick = { recognizer?.stopListening(); listening = false; status = "متوقف شد." }, enabled = listening, modifier = Modifier.weight(1f)) { Text("توقف") }
-            }
-            Text("یادداشت یا متن مشتری", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(
-                value = transcript, onValueChange = { transcript = it; suggestion = suggestReply(it) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 130.dp),
-                placeholder = { Text("در تماس، خلاصه حرف مشتری را اینجا تایپ یا دیکته کن…") }
-            )
-            Text("دستیار هوش مصنوعی آنلاین", style = MaterialTheme.typography.titleLarge)
-            Text("برای استفاده، کلید API ارائه‌دهنده را وارد کن. کلید فقط تا بسته‌شدن برنامه در حافظه می‌ماند و در فایل APK قرار داده نشده است.", style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, modifier = Modifier.fillMaxWidth(), label = { Text("کلید API") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
-            OutlinedTextField(value = model, onValueChange = { model = it }, modifier = Modifier.fillMaxWidth(), label = { Text("نام مدل") }, singleLine = true)
-            OutlinedTextField(value = apiBase, onValueChange = { apiBase = it }, modifier = Modifier.fillMaxWidth(), label = { Text("نشانی API سازگار با OpenAI") }, singleLine = true)
-            Button(onClick = {
-                val question = transcript.trim()
-                if (apiKey.isBlank()) { status = "ابتدا کلید API را وارد کنید." }
-                else if (question.isBlank()) { status = "ابتدا متن یا خلاصه صحبت مشتری را وارد کنید." }
-                else {
-                    aiBusy = true
-                    status = "در حال دریافت پاسخ از هوش مصنوعی آنلاین…"
-                    Thread {
-                        try {
-                            val conn = (URL(apiBase.trim()).openConnection() as HttpURLConnection)
-                            conn.requestMethod = "POST"
-                            conn.connectTimeout = 20000
-                            conn.readTimeout = 45000
-                            conn.doOutput = true
-                            conn.setRequestProperty("Content-Type", "application/json")
-                            conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim())
-                            val body = JSONObject().apply {
-                                put("model", model.trim())
-                                put("temperature", 0.3)
-                                put("messages", org.json.JSONArray().apply {
-                                    put(JSONObject().put("role", "system").put("content", "تو دستیار حرفه‌ای مکالمات بانک تجارت هستی. فقط به فارسی پاسخ بده. پاسخ پیشنهادی کوتاه، مؤدبانه، دقیق و قابل گفتن در تماس باشد. درباره نرخ، سقف، کارمزد، شرایط طرح‌ها، مدارک و زمان‌بندی هیچ عدد یا قاعده‌ای را حدس نزن؛ اگر داده رسمی در متن نیست بگو باید از سامانه یا بخشنامه جاری استعلام شود. هرگز رمز، رمز پویا، CVV2 یا اطلاعات محرمانه مشتری را درخواست نکن. اطلاعات مشتری را تکرار یا افشا نکن. اگر موضوع شکایت است، همدلی کن و مسیر پیگیری رسمی را پیشنهاد بده. خروجی را در قالب یک پاسخ آماده برای کارمند بانک بنویس."))
-                                    put(JSONObject().put("role", "user").put("content", question))
-                                })
-                            }
-                            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                            val code = conn.responseCode
-                            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                            val raw = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                            conn.disconnect()
-                            if (code !in 200..299) throw Exception("خطای سرویس ($code): " + raw.take(500))
-                            val answer = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-                            android.os.Handler(context.mainLooper).post { suggestion = answer; status = "پاسخ هوش مصنوعی دریافت شد."; aiBusy = false }
-                        } catch (e: Exception) {
-                            android.os.Handler(mainLooper).post { status = "ارتباط با هوش مصنوعی ناموفق بود: " + (e.localizedMessage ?: "خطای شبکه"); aiBusy = false }
-                        }
-                    }.start()
+            Text("همراه تماس تجارت", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Right)
+            Text("دستیار آفلاین مکالمات بانکی · نسخه ارتقایافته", style = MaterialTheme.typography.bodyMedium)
+            Card {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("بدون کلید API · بدون اینترنت · بدون ارسال متن مشتری", fontWeight = FontWeight.Bold)
+                    Text("پاسخ‌ها با موتور قواعد و بانک سناریوهای داخلی تولید می‌شوند؛ این نسخه مدل زبانی ابری نیست و مقررات متغیر را از سامانه بانک دریافت نمی‌کند.", style = MaterialTheme.typography.bodySmall)
                 }
-            }, enabled = !aiBusy, modifier = Modifier.fillMaxWidth()) { Text(if (aiBusy) "در حال پردازش…" else "دریافت پاسخ هوش مصنوعی") }
-\n            Text("پاسخ پیشنهادی", style = MaterialTheme.typography.titleMedium)
-            Card { Text(suggestion, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyLarge) }
-            OutlinedButton(onClick = {
-                transcript = ""
-                suggestion = "پس از دریافت متن، پاسخ پیشنهادی اینجا نمایش داده می‌شود."
-                status = "متن پاک شد."
-            }, modifier = Modifier.fillMaxWidth()) { Text("پاک‌کردن متن") }
-            Text(
-                "نسخه بعدی: اتصال امن به موتور هوش مصنوعی، نمایش پاسخ‌های زمینه‌مند و گزارش تماس؛ این امکانات هنوز فعال نیستند.",
-                style = MaterialTheme.typography.bodySmall
+            }
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Text("محدودیت تماس: اندروید معمولاً صدای داخلی تماس سیم‌کارت را به اپ عادی نمی‌دهد. میکروفون فقط برای دیکته جداگانه است و این برنامه تماس را ضبط یا شنود نمی‌کند. اطلاعات شناسایی و محرمانه مشتری را وارد نکنید.", Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            Text("وضعیت: $status", style = MaterialTheme.typography.bodySmall)
+            Text("موضوع سریع", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            val quickTopics = listOf("تسهیلات و وام", "طرح ممتاز", "باجت و خرید اقساطی", "سپرده و مسدودی", "کارت و رمز", "همراه‌بانک", "کارتخوان و درگاه", "کارمزد و هزینه", "شکایت و تأخیر", "امنیت و کلاهبرداری", "افتتاح حساب", "انتقال وجه")
+            quickTopics.chunked(2).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    pair.forEach { topic ->
+                        OutlinedButton(
+                            onClick = { customerText = topic; analyze(topic) },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 8.dp)
+                        ) { Text(topic, textAlign = TextAlign.Center) }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            Text("حرف مشتری / خلاصه مکالمه", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            OutlinedTextField(
+                value = customerText, onValueChange = { customerText = it },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 125.dp),
+                placeholder = { Text("مثلاً: مشتری می‌گوید مبلغ قسط با چیزی که اعلام شده فرق دارد…") }
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { analyze(customerText) }, enabled = customerText.isNotBlank(), modifier = Modifier.weight(1f)) { Text("تحلیل و ساخت پاسخ") }
+                OutlinedButton(onClick = { beginDictation() }, enabled = !listening, modifier = Modifier.weight(1f)) { Text("دیکته فارسی") }
+            }
+            if (listening) OutlinedButton(onClick = { recognizer?.stopListening(); listening = false; status = "دیکته متوقف شد." }, modifier = Modifier.fillMaxWidth()) { Text("توقف دیکته") }
+            if (!micGranted) TextButton(onClick = requestMic) { Text("صدور مجوز میکروفون برای دیکته") }
+            Divider()
+            Text("تحلیل موتور آفلاین", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssistChip(onClick = {}, label = { Text("موضوع: $category") })
+                AssistChip(onClick = {}, label = { Text("اطمینان: $confidence") })
+            }
+            Card {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("پاسخ پیشنهادی برای گفتن به مشتری", fontWeight = FontWeight.Bold)
+                    Text(answer, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            if (nextQuestions.isNotEmpty()) {
+                Text("سؤال‌های تکمیلی برای روشن‌شدن موضوع", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                nextQuestions.forEach { q -> Text("• $q", style = MaterialTheme.typography.bodyMedium) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = {
+                    val clip = android.content.ClipData.newPlainText("پاسخ پیشنهادی", answer)
+                    (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
+                    status = "پاسخ در حافظه موقت گوشی کپی شد."
+                }, modifier = Modifier.weight(1f)) { Text("کپی پاسخ") }
+                OutlinedButton(onClick = {
+                    customerText = ""
+                    answer = "موضوع مشتری را بنویسید یا با میکروفون دیکته کنید."
+                    category = "عمومی"; confidence = "—"; nextQuestions = emptyList()
+                    status = "آماده · متن قبلی پاک شد"
+                }, modifier = Modifier.weight(1f)) { Text("مکالمه جدید") }
+            }
+            Text("یادآوری حرفه‌ای: اعداد، نرخ‌ها، سقف‌ها، مدارک، کارمزد و زمان‌بندی فقط پس از استعلام از سامانه یا بخشنامه معتبر اعلام شوند. در صورت ابهام، پاسخ قطعی ندهید.", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
 
-private fun quickReply(text: String): String = when {
-    text.contains("طرح ممتاز") -> "برای اینکه شرایط را دقیق و منصفانه بررسی کنیم، ابتدا مبلغ موردنیاز و زمان مدنظر شما را مشخص می‌کنیم. سپس مدت سپرده‌گذاری، محدودیت برداشت، وثایق، هزینه‌ها و مجموع بازپرداخت را طبق ضوابط روز بانک بررسی می‌کنم. تا پیش از استعلام سامانه، سقف یا نرخ قطعی اعلام نمی‌کنم."
-    text.contains("باجت") -> "باجت را بر اساس نیاز خرید و شرایط فعلی شما توضیح می‌دهم. لطفاً ابتدا بفرمایید چه نوع خریدی مدنظر دارید؛ سپس فروشگاه‌های طرف قرارداد، اعتبار قابل استفاده، اقساط، کارمزد و شرایط بازپرداخت را از اطلاعات به‌روز بررسی می‌کنیم."
-    text.contains("همراه بانک") -> "برای راه‌اندازی همراه‌بانک، مرحله‌به‌مرحله از مسیر رسمی بانک راهنمایی‌تان می‌کنم. لطفاً رمز، رمز پویا، CVV2 یا اطلاعات محرمانه را برای هیچ‌کس ارسال نکنید؛ اگر خطا دارید، متن خطا را بفرمایید تا مسیر درست را مشخص کنیم."
-    text.contains("کارتخوان") -> "برای انتخاب کارتخوان یا درگاه، نوع فعالیت، تعداد تراکنش و نیاز تسویه شما مهم است. شرایط پذیرندگی، مدارک، زمان تسویه، هزینه‌ها و پشتیبانی را طبق ضوابط جاری بررسی می‌کنم و قبل از آن وعده زمان یا هزینه قطعی نمی‌دهم."
-    text.contains("هزینه") -> "حق دارید هزینه نهایی را قبل از تصمیم بدانید. اجازه بدهید همه هزینه‌های مستقیم و جانبی را جداگانه بررسی کنیم و مبلغ نهایی را از تعرفه و سامانه رسمی اعلام کنم؛ صرفاً به یک عنوان یا نرخ اسمی اکتفا نمی‌کنیم."
-    text.contains("امنیت") -> "نگرانی شما درباره امنیت کاملاً قابل‌درک است. اطلاعات محرمانه‌ای مثل رمز، رمز پویا و CVV2 را از شما نمی‌خواهم. هر اقدام را فقط از مسیر رسمی بانک و با توضیح روشن درباره مجوزها و نحوه استفاده انجام می‌دهیم."
-    else -> suggestReply(text)
-}
+private data class OfflineReply(
+    val category: String,
+    val confidence: String,
+    val reply: String,
+    val questions: List<String>,
+    val status: String
+)
 
-private fun suggestReply(text: String): String {
-    val t = text.lowercase(Locale("fa", "IR"))
-    return when {
-        listOf("نرخ", "سود", "قسط", "بازپرداخت").any { t.contains(it) } ->
-            "برای مقایسه دقیق، فقط نرخ اسمی کافی نیست؛ مبلغ و مدت سپرده‌گذاری، هزینه‌های جانبی، مبلغ تسهیلات، تعداد اقساط و مجموع بازپرداخت را کنار هم بررسی می‌کنیم. رقم نهایی را پس از محاسبه در سامانه رسمی اعلام می‌کنم."
-        listOf("مسدود", "برداشت", "سپرده").any { t.contains(it) } ->
-            "نگرانی شما درباره دسترسی به وجه مهم است. اجازه بدهید شرایط سپرده، محدودیت برداشت و زمان آزادسازی را از ضوابط جاری بررسی کنیم؛ بدون روشن‌شدن این موارد توصیه‌ای نمی‌کنم."
-        listOf("اعتماد", "شکایت", "پیگیری", "مشکل").any { t.contains(it) } ->
-            "متوجه نگرانی شما هستم. لطفاً موضوع را دقیق مشخص کنیم تا مسیر پیگیری و زمان پاسخ‌گویی را از واحد مسئول استعلام و نتیجه را به شما اعلام کنم."
-        listOf("وقت ندارم", "بعداً", "الان نه").any { t.contains(it) } ->
-            "حتماً؛ چه زمان کوتاهی برای تماس مجدد مناسب‌تر است؟ هدفم این است که فقط در صورت مرتبط‌بودن خدمت با نیاز شما توضیح بدهم."
-        else ->
-            "اجازه بدهید ابتدا نیاز اصلی شما را دقیق متوجه شوم؛ سپس فقط شرایط مرتبط را توضیح می‌دهم و مواردی را که نیاز به استعلام رسمی دارد قطعی اعلام نمی‌کنم."
+private object OfflineBankAssistant {
+    private data class Rule(
+        val category: String,
+        val keywords: List<String>,
+        val reply: String,
+        val questions: List<String>
+    )
+
+    private val rules = listOf(
+        Rule("اعتراض به قسط یا بدهی", listOf("قسط", "اقساط", "بدهی", "مبلغ برداشت", "برداشت شده", "سررسید"),
+            "متوجه‌ام که اختلاف مبلغ قسط یا برداشت برای شما نگران‌کننده است. برای اینکه پاسخ دقیق بدهم، ابتدا قرارداد و گردش مربوط به همان سررسید را از مسیر مجاز بررسی می‌کنیم. تا پیش از تطبیق اطلاعات، علت یا مبلغ قطعی اعلام نمی‌کنم. اگر مغایرت تأیید شود، درخواست بررسی و پیگیری ثبت می‌شود.",
+            listOf("مغایرت مربوط به کدام تاریخ یا سررسید است؟", "مبلغ مورد انتظار و مبلغ مشاهده‌شده چقدر است؟", "آیا پرداخت از حساب انجام شده یا هنوز بدهی نمایش داده می‌شود؟")),
+        Rule("تسهیلات و وام", listOf("وام", "تسهیلات", "وام فوری", "وام ازدواج", "وام فرزند", "ضامن", "وثیقه", "اعتبارسنجی"),
+            "شرایط تسهیلات به نوع طرح، امتیاز یا میانگین حساب، اعتبارسنجی، وثایق و ضوابط جاری بستگی دارد. برای اعلام پاسخ قابل اتکا، نوع تسهیلات و وضعیت درخواست را در سامانه مربوط بررسی می‌کنم؛ بدون استعلام، مبلغ، نرخ یا زمان پرداخت را قطعی اعلام نمی‌کنم.",
+            listOf("کدام نوع تسهیلات مدنظر شماست؟", "درخواست ثبت شده یا در مرحله بررسی شرایط هستید؟", "اولویت شما مبلغ، مدت بازپرداخت یا نوع ضمانت است؟")),
+        Rule("طرح ممتاز", listOf("ممتاز", "طرح امتیازی", "میانگین حساب", "معدل حساب"),
+            "برای بررسی طرح ممتاز باید ضوابط جاری، نحوه محاسبه امتیاز، مدت و مبلغ سپرده، امکان برداشت، نرخ و هزینه‌های جانبی و شرایط ضمانت را کنار هم دید. اجازه بدهید شرایط قابل اعمال بر حساب شما را از سامانه رسمی بررسی کنم؛ صرفاً بر اساس توضیحات شفاهی عدد قطعی نمی‌دهم.",
+            listOf("هدف شما دریافت تسهیلات است یا مقایسه بازده سپرده؟", "چه مدت می‌توانید وجه را نگهداری کنید؟", "آیا دسترسی به اصل وجه در طول دوره برایتان ضروری است؟")),
+        Rule("باجت و خرید اقساطی", listOf("باجت", "خرید اقساطی", "اقساطی", "اعتبار خرید", "اعتبار خرید کالا"),
+            "برای راهنمایی درست درباره باجت باید امکان استفاده برای نوع خرید، فروشگاه یا پذیرنده طرف قرارداد، اعتبار تخصیص‌یافته، هزینه نهایی و برنامه بازپرداخت بررسی شود. شرایط نمایش‌داده‌شده در اپ یا سامانه را مبنا قرار می‌دهیم و پیش از آن وعده اعتبار یا پذیرنده قطعی نمی‌دهم.",
+            listOf("چه کالایی یا خدمتی می‌خواهید بخرید؟", "از کدام فروشگاه یا پذیرنده قصد خرید دارید؟", "در اپ، اعتبار یا خطای مشخصی نمایش داده می‌شود؟")),
+        Rule("سپرده و مسدودی", listOf("سپرده", "مسدود", "مسدودی", "بلوکه", "آزادسازی", "برداشت وجه", "شکستن سپرده"),
+            "نگرانی درباره دسترسی به وجه کاملاً مهم است. باید نوع سپرده، علت و مستند مسدودی، تاریخ سررسید و شرایط برداشت یا آزادسازی بررسی شود. تا زمانی که وضعیت حساب و ضابطه مربوط تأیید نشده، زمان آزادسازی یا امکان برداشت را قطعی اعلام نمی‌کنم.",
+            listOf("مسدودی مربوط به سپرده است یا موجودی حساب؟", "تاریخ سررسید یا تاریخ ایجاد مسدودی چه زمانی است؟", "در پیام یا رسید بانکی چه علت یا شناسه‌ای درج شده است؟")),
+        Rule("کارت و رمز", listOf("کارت", "رمز اول", "رمز دوم", "رمز پویا", "cvv", "تاریخ انقضا", "کارت منقضی"),
+            "برای حفظ امنیت، هیچ‌وقت رمز اول، رمز پویا، CVV2 یا اطلاعات کامل کارت را برای من یا هیچ فرد دیگری بیان نکنید. فقط نوع خطا و مرحله‌ای را که با مشکل مواجه شده‌اید بفرمایید تا مسیر رسمی رفع مشکل را توضیح بدهم.",
+            listOf("مشکل هنگام خرید، دریافت رمز پویا یا استفاده از خودپرداز رخ می‌دهد؟", "پیام خطا دقیقاً چه مفهومی دارد؟ لطفاً اطلاعات کارت را ننویسید.")),
+        Rule("همراه‌بانک و اینترنت‌بانک", listOf("همراه بانک", "همراه‌بانک", "اینترنت بانک", "اینترنت‌بانک", "ورود به برنامه", "فعال سازی", "فعال‌سازی", "نصب برنامه"),
+            "برای رفع مشکل، ابتدا نسخه برنامه و مرحله بروز خطا را مشخص می‌کنیم و سپس فقط از نشانی‌ها و مسیرهای رسمی بانک اقدام می‌کنیم. برنامه را از لینک ناشناس نصب نکنید و رمز یا کد یک‌بارمصرف را در اختیار تماس‌گیرنده قرار ندهید.",
+            listOf("مشکل در نصب، فعال‌سازی، ورود یا انجام تراکنش است؟", "گوشی یا برنامه اخیراً به‌روزرسانی شده است؟", "متن خطا چیست؟ کدهای محرمانه را ارسال نکنید.")),
+        Rule("کارتخوان و درگاه", listOf("کارتخوان", "پوز", "پایانه فروش", "درگاه پرداخت", "پذیرنده", "تسویه پذیرنده", "شاپرک"),
+            "برای بررسی پذیرندگی باید وضعیت پرونده، نوع فعالیت، پایانه یا درگاه، حساب تسویه و وضعیت تراکنش‌ها کنترل شود. زمان تسویه، هزینه و مدارک را فقط بر اساس قرارداد و ضوابط جاری اعلام می‌کنم تا انتظار نادرست ایجاد نشود.",
+            listOf("درخواست جدید است یا پایانه/درگاه فعال دارید؟", "مشکل مربوط به تراکنش، تسویه یا نصب دستگاه است؟", "شناسه پذیرنده را فقط در سامانه داخلی بررسی کنید و اینجا ننویسید.")),
+        Rule("کارمزد و هزینه", listOf("کارمزد", "هزینه", "مبلغ کسر", "کسر شده", "تعرفه", "هزینه انتقال"),
+            "حق دارید بدانید مبلغ کسرشده بابت چه خدمتی بوده است. نوع تراکنش، تاریخ و شرح ثبت‌شده را در گردش حساب و تعرفه معتبر تطبیق می‌دهیم. بدون مشاهده مستند، علت کسر یا امکان برگشت وجه را قطعی اعلام نمی‌کنم.",
+            listOf("کسر وجه بابت چه نوع تراکنشی بوده است؟", "تاریخ و مبلغ را در سامانه داخلی بررسی می‌کنید؟", "شرح تراکنش در گردش حساب چه عنوانی دارد؟")),
+        Rule("شکایت و نارضایتی", listOf("شکایت", "ناراضی", "اعتراض", "پیگیری", "جواب ندادید", "تأخیر", "معطلی", "بدقولی"),
+            "از تجربه‌ای که داشتید متأسفم. اجازه بدهید موضوع را دقیق ثبت و مسیر رسیدگی را از واحد مسئول پیگیری کنم. برای جلوگیری از وعده غیرواقعی، زمان پاسخ را فقط پس از بررسی فرآیند مربوط اعلام می‌کنم و شماره پیگیری معتبر را در اختیار شما می‌گذارم.",
+            listOf("مهم‌ترین مسئله‌ای که می‌خواهید حل شود چیست؟", "قبلاً درخواست یا شکایتی ثبت کرده‌اید؟", "شماره پیگیری را در سامانه داخلی بررسی می‌کنید؛ اطلاعات هویتی را اینجا وارد نکنید.")),
+        Rule("امنیت و کلاهبرداری", listOf("کلاهبرداری", "هک", "برداشت غیرمجاز", "تراکنش ناشناس", "لینک مشکوک", "فیشینگ", "سرقت", "سوءاستفاده"),
+            "اگر احتمال برداشت غیرمجاز یا افشای اطلاعات وجود دارد، موضوع را فوری از مسیر رسمی بانک و واحد رسیدگی به تراکنش‌های مشکوک پیگیری کنید. روی لینک مشکوک کلیک نکنید و رمز یا کد یک‌بارمصرف را اعلام نکنید. برای اقدام فوری، از شماره و کانال رسمی درج‌شده در وب‌سایت یا پشت کارت بانک استفاده کنید.",
+            listOf("آیا تراکنش ناشناس در حساب ثبت شده است؟", "آیا اطلاعات ورود یا رمز یک‌بارمصرف را در اختیار فردی گذاشته‌اید؟", "از مسیر رسمی بانک درخواست مسدودی/پیگیری فوری را بررسی کنید.")),
+        Rule("افتتاح حساب و مدارک", listOf("افتتاح حساب", "حساب باز", "مدارک", "احراز هویت", "کد ملی", "شناسه شهاب"),
+            "برای افتتاح یا تکمیل حساب باید نوع حساب، وضعیت احراز هویت و مدارک موردنیاز طبق ضوابط روز بررسی شود. فهرست مدارک ممکن است با نوع مشتری و خدمت تفاوت داشته باشد؛ اجازه بدهید چک‌لیست معتبر همان خدمت را بررسی کنم.",
+            listOf("حساب برای شخص حقیقی است یا حقوقی؟", "افتتاح حساب جدید است یا تکمیل پرونده؟", "در کدام مرحله پیام نقص مدرک دریافت کرده‌اید؟")),
+        Rule("انتقال وجه", listOf("کارت به کارت", "پایا", "ساتنا", "پل", "انتقال وجه", "واریز", "شبا"),
+            "برای پیگیری انتقال وجه باید روش انتقال، وضعیت ثبت، تاریخ و رسید تراکنش بررسی شود. زمان واریز و امکان برگشت به روش انتقال و وضعیت بانکی بستگی دارد؛ بدون بررسی رسید و سامانه، زمان قطعی اعلام نمی‌کنم.",
+            listOf("انتقال از چه روشی انجام شده است؟", "وضعیت تراکنش موفق، ناموفق یا در انتظار است؟", "رسید یا شماره پیگیری را در سامانه داخلی بررسی کنید؛ اطلاعات کامل حساب را اینجا ننویسید.")),
+        Rule("سود و نرخ", listOf("سود", "نرخ سود", "نرخ", "بازده", "درصد"),
+            "برای مقایسه منصفانه باید نرخ مؤثر، مدت، شرایط برداشت، مالیات یا هزینه‌های احتمالی و ریسک/تعهدات محصول را کنار هم دید. نرخ معتبر به نوع خدمت و آخرین بخشنامه بستگی دارد؛ من عدد حدسی اعلام نمی‌کنم و آن را از منبع رسمی استعلام می‌کنم.",
+            listOf("درباره سود سپرده سؤال دارید یا نرخ تسهیلات؟", "مدت موردنظر شما چقدر است؟", "مقایسه نرخ اسمی مدنظر است یا دریافتی/پرداختی نهایی؟"))
+    )
+
+    fun respond(raw: String): OfflineReply {
+        val text = normalize(raw)
+        if (text.isBlank()) return OfflineReply("عمومی", "پایین", "لطفاً خلاصه حرف مشتری را وارد کنید.", emptyList(), "متنی برای تحلیل وارد نشده است.")
+        val matched = rules.map { rule -> rule to rule.keywords.count { normalize(it) in text } }
+            .filter { it.second > 0 }.maxByOrNull { it.second }
+        if (matched == null) {
+            return OfflineReply(
+                "عمومی", "پایین",
+                "برای اینکه پاسخ اشتباه ندهم، ابتدا درخواست مشتری را به یک موضوع مشخص تبدیل می‌کنم. لطفاً مسئله را با یک جمله روشن کنید. اگر پاسخ به نرخ، مبلغ، شرایط یا زمان‌بندی وابسته است، آن را از سامانه یا بخشنامه معتبر استعلام می‌کنیم و حدس نمی‌زنیم.",
+                listOf("مشتری دقیقاً چه کاری می‌خواهد انجام دهد؟", "مشکل در کدام مرحله رخ داده است؟", "چه نتیجه‌ای از بانک انتظار دارد؟"),
+                "موضوع به‌طور مطمئن شناسایی نشد؛ سؤال تکمیلی لازم است."
+            )
+        }
+        val rule = matched.first
+        val score = matched.second
+        val confidence = if (score >= 3) "بالا" else if (score == 2) "متوسط" else "متوسط"
+        var reply = rule.reply
+        if (text.contains("عصبانی") || text.contains("ناراحت") || text.contains("بی احترامی") || text.contains("افتضاح")) {
+            reply = "درک می‌کنم که این اتفاق باعث نارضایتی شما شده است و بابت زحمتی که ایجاد شده متأسفم. " + reply
+        }
+        if (text.contains("الان") && (text.contains("پول") || text.contains("برداشت") || text.contains("انتقال"))) {
+            reply += " چون موضوع به دسترسی یا جابه‌جایی وجه مربوط است، ابتدا وضعیت فعلی تراکنش را بررسی می‌کنیم."
+        }
+        return OfflineReply(rule.category, confidence, reply, rule.questions, "سناریوی مرتبط پیدا شد؛ جزئیات متغیر باید از سامانه رسمی کنترل شود.")
     }
+
+    private fun normalize(value: String): String = value.lowercase(Locale.ROOT)
+        .replace('ي', 'ی').replace('ك', 'ک')
+        .replace("‌", " ").replace("ۀ", "ه")
+        .replace(Regex("\\s+"), " ").trim()
 }
