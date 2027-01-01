@@ -89,11 +89,52 @@ object ImprovedOfflineBankAssistant {
         if(first.second < if(t.length<18) 3 else 2) return unknown("نشانه کافی برای تشخیص وجود ندارد.")
         val combine=second!=null && second.second>=4 && second.second>=first.second-1 && first.second>=5
         val selected=if(combine) listOf(first.first,second!!.first) else listOf(first.first)
+
+        // Shared question-intent layer: prioritize what the customer actually wants answered.
+        val amountMatch=Regex("(?<![0-9])[0-9]{1,3}(?:[,،.][0-9]{3})+|(?<![0-9])[0-9]+").find(t)
+        val amountUnit=when {
+            t.contains("میلیارد") -> "میلیارد"
+            t.contains("میلیون") -> "میلیون"
+            t.contains("هزار") -> "هزار"
+            else -> ""
+        }
+        val amountText=amountMatch?.value?.replace(",", "")?.replace("،","")
+        val amountLabel=if(amountText!=null) amountText+" "+amountUnit else null
+        val asksForNumber=listOf("چقدر","چه قدر","مقدار","مبلغ","چند","حساب کن","محاسبه","میده","می ده","می‌دهد","دریافت می کنم","دریافت میکنم","پرداخت می کنم","قسط").any{t.contains(it)}
+        val asksRate=listOf("نرخ","درصد","سود","کارمزد","هزینه").any{t.contains(it)}
+        val asksInstallment=listOf("قسط","اقساط","ماهانه","بازپرداخت").any{t.contains(it)}
+        val asksEligibility=listOf("شرایطش","شرایط دریافت","شرایط لازم","می توانم بگیرم","میتونم بگیرم","شامل من میشه").any{t.contains(it)}
+
         val upset=listOf("عصبانی","ناراحت","افتضاح","معطل","اعتراض دارم","خیلی بد").any{t.contains(it)}
-        val prefix=if(upset) "کاملاً درک می‌کنم که این موضوع می‌تواند نگران‌کننده و خسته‌کننده باشد. ممنونم که آن را با ما مطرح کردید؛ من با حوصله در کنارتان هستم تا مسیر درست پیگیری را با هم روشن کنیم. " else "خوشحالیم که موضوع را با ما مطرح کردید. هدف ما این است که در تمام مراحل، پاسخ روشن و راهنمایی قابل اتکا دریافت کنید؛ قدم‌به‌قدم با شما پیش می‌رویم. "
-        val closing="\n\nاگر موافق باشید، همین موارد را با هم بررسی کنیم تا شما را در انتخاب مسیر درست تنها نگذاریم. هرجا نیاز به بررسی تخصصی یا استعلام باشد، شفاف توضیح می‌دهم چه چیزی باید پیگیری شود؛ نتیجه یا زمان قطعی را پیش از تأیید سامانه وعده نمی‌دهم."
+        val prefix=if(upset) "کاملاً درک می‌کنم که این موضوع می‌تواند نگران‌کننده و خسته‌کننده باشد. ممنونم که آن را با ما مطرح کردید؛ من با حوصله در کنارتان هستم تا پاسخ دقیق را پیدا کنیم. " else "حتماً، با هم دقیق بررسی می‌کنیم تا پاسخ روشن بگیرید. "
+        val closing="\n\nمن تا روشن‌شدن نتیجه، مسیر بررسی را برایتان توضیح می‌دهم؛ فقط عدد یا زمان تأییدنشده اعلام نمی‌کنم."
+
+        // Never return a generic brochure paragraph when a customer asks a concrete numeric question.
+        if(asksForNumber || asksRate || asksInstallment || asksEligibility) {
+            val category=selected.joinToString(" + "){it.name}
+            val detail=when {
+                asksInstallment -> "مبلغ هر قسط و مجموع بازپرداخت"
+                asksRate -> "نرخ، هزینه و مبلغ نهایی"
+                asksEligibility -> "واجد شرایط بودن و شروط لازم"
+                else -> "مبلغ قابل دریافت یا پرداخت"
+            }
+            val amountSentence=amountLabel?.let{" مبلغ مبنای مدنظر شما $it است."} ?: ""
+            val specificQuestion=when {
+                category.contains("ممتاز") -> "برای محاسبه طرح ممتاز، این مبلغ را برای چه مدتی می‌توانید در حساب نگه دارید؟"
+                category.contains("پذیرند") || category.contains("کارتخوان") || category.contains("پی‌نو") -> "این مبلغ، گردش ماهانه دستگاه/درگاه است یا موجودی سپرده؟"
+                category.contains("سپرده") || category.contains("حساب") -> "نوع حساب و مدت نگهداری وجه کدام است؟"
+                category.contains("باجت") || category.contains("کالانو") || category.contains("اعتبار") -> "درخواست شما اعتبار خرید است یا تسهیلات نقدی، و چه مدت بازپرداخت مدنظر دارید؟"
+                category.contains("قسط") || category.contains("تسهیلات") || category.contains("وام") -> "نام دقیق طرح و مدت بازپرداخت مدنظر شما چیست؟"
+                category.contains("انتقال") -> "روش انتقال و مبلغ دقیق ثبت‌شده در رسید چیست؟"
+                category.contains("کارمزد") -> "این هزینه مربوط به کدام خدمت و چه تاریخی است؟"
+                else -> "نام دقیق خدمت یا طرح و مدت/شرایط موردنظر شما چیست؟"
+            }
+            val answer=prefix+"متوجه شدم که پاسخ مشخص درباره $detail می‌خواهید.$amountSentence برای اینکه عدد درست بدهم، باید فرمول و ضوابط معتبر همین خدمت و شرایطی را که روی پرونده شما اعمال می‌شود بررسی کنم. در حال حاضر داده تأییدشده کافی برای اعلام عدد قطعی در اختیار برنامه نیست؛ نمی‌خواهم مبلغی حدسی بگویم. "+specificQuestion+closing
+            return OfflineReply(category+" · پاسخ عددی/شرایطی", "موضوع تشخیص داده شد؛ محاسبه نیازمند داده معتبر", answer, listOf(specificQuestion), "درخواست مشخص مشتری استخراج شد؛ برای عدد قطعی باید فرمول/تعرفه جاری و اطلاعات لازم از مرجع رسمی بررسی شود.")
+        }
+
         val answer=prefix+selected.joinToString("\n\n"){it.answer}+closing
-        val qs=selected.flatMap{it.questions}.distinct().take(5)
+        val qs=selected.flatMap{it.questions}.distinct().take(3)
         val confidence=when { first.second>=7 -> "بالا برای تشخیص موضوع"; first.second>=4 -> "متوسط"; else -> "پایین؛ نیازمند تکمیل" }
         return OfflineReply(selected.joinToString(" + "){it.name},confidence,answer,qs,"موضوع شناسایی شد؛ نرخ، مبلغ، سقف، مدارک و زمان‌بندی باید از سامانه یا بخشنامه جاری کنترل شود.")
     }
