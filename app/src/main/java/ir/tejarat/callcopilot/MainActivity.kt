@@ -1,15 +1,8 @@
 package ir.tejarat.callcopilot
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,17 +47,9 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     var nextQuestions by remember { mutableStateOf(listOf<String>()) }
     var listening by remember { mutableStateOf(false) }
     var consentConfirmed by remember { mutableStateOf(false) }
-    val handler = remember { Handler(Looper.getMainLooper()) }
-    val recognizer = remember {
-        if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-            SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-        } else null
-    }
-    DisposableEffect(recognizer) {
-        onDispose {
-            handler.removeCallbacksAndMessages(null)
-            recognizer?.destroy()
-        }
+    val engine = remember { PersianVoskEngine(context.applicationContext) }
+    DisposableEffect(engine) {
+        onDispose { engine.close() }
     }
 
     fun analyze(text: String) {
@@ -79,77 +64,72 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
 
     fun stopLive() {
         listening = false
-        handler.removeCallbacksAndMessages(null)
-        try { recognizer?.stopListening() } catch (_: Exception) {}
-        status = "شنود محیط متوقف شد؛ هیچ فایل صوتی ذخیره نشده است."
+        engine.stop()
+        partialText = ""
+        status = "شنیدن متوقف شد؛ صدا ذخیره یا به اینترنت ارسال نشده است."
+    }
+
+    fun beginVoskListening() {
+        if (!listening) return
+        engine.start(object : PersianVoskEngine.Events {
+            override fun onPartial(text: String) {
+                runOnUiThread {
+                    if (listening) {
+                        partialText = text
+                        analyze((customerText + " " + text).trim())
+                        status = "در حال تشخیص زنده فارسی · پردازش روی گوشی"
+                    }
+                }
+            }
+            override fun onFinal(text: String) {
+                runOnUiThread {
+                    if (listening && text.isNotBlank()) {
+                        customerText = (customerText + " " + text).trim()
+                        partialText = ""
+                        analyze(customerText)
+                        status = "گفتار فارسی دریافت شد · همچنان گوش می‌دهم"
+                    }
+                }
+            }
+            override fun onError(message: String) {
+                runOnUiThread {
+                    if (listening) {
+                        listening = false
+                        partialText = ""
+                        status = message
+                        engine.stop()
+                    }
+                }
+            }
+        })
     }
 
     fun startLive() {
-        if (!micGranted) { status = "درخواست دسترسی میکروفون نمایش داده می‌شود؛ اجازه را انتخاب کنید و دوباره شروع شنیدن را بزنید."; requestMic(); return }
-        if (!consentConfirmed) { status = "ابتدا تأیید کنید که مجوز سازمانی و اطلاع‌رسانی/رضایت لازم برای استفاده از مکالمه را دارید."; return }
-        if (recognizer == null) {
-            status = "مجوز میکروفون موجود است، اما سرویس تشخیص گفتار آفلاین روی این گوشی در دسترس نیست. برای حفظ محرمانگی به سرویس ابری وصل نمی‌شویم؛ باید موتور فارسی سازگار نصب شود."
+        if (!micGranted) {
+            status = "ابتدا مجوز میکروفون را صادر کنید."
+            requestMic()
             return
         }
-        listening = true
-        status = "گوش‌دادن زنده فعال است · پردازش روی دستگاه"
-        fun beginSegment() {
-            if (!listening) return
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            }
-            recognizer.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) { status = "در حال شنیدن مکالمه از بلندگو…" }
-                override fun onBeginningOfSpeech() { listening = true }
-                override fun onRmsChanged(rmsdB: Float) {}
-                override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() { status = "در حال تکمیل تشخیص گفتار…" }
-                override fun onError(error: Int) {
-                    if (!listening) return
-                    status = when (error) {
-                        SpeechRecognizer.ERROR_AUDIO -> "خطای ورودی صدا؛ میکروفون را بررسی کنید."
-                        SpeechRecognizer.ERROR_CLIENT -> "سرویس تشخیص گفتار درخواست را رد کرد؛ سرویس گفتار گوشی را بررسی کنید."
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "مجوز میکروفون صادر نشده است."
-                        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "سرویس تشخیص گفتار پاسخ نداد؛ وضعیت بسته آفلاین فارسی را بررسی کنید."
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "گفتاری تشخیص داده نشد؛ دوباره تلاش می‌کنم."
-                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "سرویس تشخیص گفتار مشغول است؛ کمی صبر می‌کنم."
-                        else -> "خطای تشخیص گفتار با کد $error"
-                    }
-                    handler.postDelayed({ beginSegment() }, 1500)
-                }
-                override fun onResults(results: Bundle?) {
-                    if (!listening) return
-                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                    if (spoken.isNotBlank()) {
-                        customerText = (customerText + " " + spoken).trim()
-                        partialText = ""
-                        analyze(customerText)
-                        status = "گفتار دریافت و تحلیل شد · همچنان گوش می‌دهم"
-                    }
-                    handler.postDelayed({ beginSegment() }, 250)
-                }
-                override fun onPartialResults(results: Bundle?) {
-                    if (!listening) return
-                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
-                    if (spoken.isNotBlank()) {
-                        partialText = spoken
-                        analyze((customerText + " " + spoken).trim())
-                        status = "در حال تشخیص زنده گفتار…"
-                    }
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-            try { recognizer.startListening(intent) }
-            catch (_: Exception) {
-                status = "شروع شنیدن ممکن نشد؛ دوباره تلاش می‌کنم."
-                handler.postDelayed({ beginSegment() }, 800)
-            }
+        if (!consentConfirmed) {
+            status = "ابتدا تأیید کنید که مجوز سازمانی و اطلاع‌رسانی/رضایت لازم را دارید."
+            return
         }
-        beginSegment()
+        if (listening) return
+        listening = true
+        status = "در حال آماده‌سازی موتور فارسی آفلاین…"
+        engine.prepare(
+            onProgress = { message -> if (listening) status = message },
+            onReady = {
+                if (listening) {
+                    status = "مدل فارسی آماده است؛ میکروفون فعال می‌شود…"
+                    beginVoskListening()
+                }
+            },
+            onError = { message ->
+                listening = false
+                status = message + " برای دریافت اولیه مدل، اینترنت و فضای خالی کافی لازم است."
+            }
+        )
     }
 
     Scaffold { padding ->
@@ -181,9 +161,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 OutlinedButton(onClick = { stopLive() }, enabled = listening, modifier = Modifier.weight(1f)) { Text("توقف") }
             }
             if (!micGranted) TextButton(onClick = requestMic) { Text("صدور مجوز میکروفون") }
-            if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                Text("هشدار سازگاری: سرویس تشخیص گفتار آفلاین روی این دستگاه در دسترس تشخیص داده نشد. برنامه برای حفظ محرمانگی، صدا را به اینترنت ارسال نمی‌کند.", color = MaterialTheme.colorScheme.error)
-            }
+            Text("موتور تشخیص فارسی Vosk روی خود گوشی اجرا می‌شود. فقط برای دریافت اولیه مدل به اینترنت نیاز است؛ پس از نصب مدل، تشخیص گفتار آفلاین است.", style = MaterialTheme.typography.bodySmall)
             Divider()
             Text("متن مکالمه", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             OutlinedTextField(
@@ -216,7 +194,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(clip)
                 status = "پاسخ کپی شد."
             }, modifier = Modifier.fillMaxWidth()) { Text("کپی پاسخ") }
-            Text("این نسخه نمونه اولیه شنیدن زنده است. کیفیت تشخیص فارسی به سرویس آفلاین نصب‌شده روی گوشی وابسته است؛ در مکالمه شلوغ، فاصله زیاد یا هم‌زمانی صحبت‌ها ممکن است متن ناقص باشد. پاسخ بانکی را پیش از اعلام، با سامانه و بخشنامه جاری تطبیق دهید.", style = MaterialTheme.typography.bodySmall)
+            Text("این نسخه از مدل فارسی آفلاین استفاده می‌کند. دقت مدل در مکالمه شلوغ، فاصله زیاد یا هم‌زمانی صحبت‌ها ممکن است کاهش یابد. پاسخ بانکی را پیش از اعلام، با سامانه و بخشنامه جاری تطبیق دهید.", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
