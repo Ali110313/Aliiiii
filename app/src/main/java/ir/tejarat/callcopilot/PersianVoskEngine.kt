@@ -215,9 +215,11 @@ class PersianVoskEngine(private val context: Context) {
     fun start(events: Events) {
         val loaded = model ?: run { events.onError("مدل فارسی هنوز آماده نیست."); return }
         if (capturing.get()) return
-        audioExecutor.execute {
+        try {
+            audioExecutor.execute {
             var localRecorder: AudioRecord? = null
             var localRecognizer: Recognizer? = null
+            var captureWasStarted = false
             try {
                 val sampleRate = 16000
                 val minBytes = AudioRecord.getMinBufferSize(
@@ -243,6 +245,7 @@ class PersianVoskEngine(private val context: Context) {
                     throw IllegalStateException("ضبط میکروفون شروع نشد؛ وضعیت=${localRecorder.recordingState}")
                 }
                 capturing.set(true)
+                captureWasStarted = true
                 main.post { events.onAudioStarted() }
                 val buffer = ShortArray(bufferBytes / 2)
                 var frames = 0L
@@ -279,7 +282,8 @@ class PersianVoskEngine(private val context: Context) {
                 val finalText = parseText(localRecognizer.finalResult)
                 if (finalText.isNotBlank()) main.post { events.onFinal(finalText) }
             } catch (e: Throwable) {
-                if (capturing.get()) {
+                // Startup failures occur before capturing becomes true; they must still reach the UI.
+                if (!captureWasStarted || capturing.get()) {
                     main.post { events.onError("خطای ضبط/تشخیص: ${e.localizedMessage ?: e.javaClass.simpleName}") }
                 }
             } finally {
@@ -290,6 +294,9 @@ class PersianVoskEngine(private val context: Context) {
                 recorder = null
                 recognizer = null
             }
+            }
+        } catch (e: Throwable) {
+            main.post { events.onError("اجرای پردازش ضبط ناموفق بود: ${e.localizedMessage ?: e.javaClass.simpleName}") }
         }
     }
 
