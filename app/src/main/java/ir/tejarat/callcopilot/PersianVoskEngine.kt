@@ -104,6 +104,61 @@ class PersianVoskEngine(private val context: Context) {
         }
     }
 
+    fun testMicrophone(onResult: (String) -> Unit) {
+        audioExecutor.execute {
+            var testRecorder: AudioRecord? = null
+            try {
+                if (capturing.get()) throw IllegalStateException("ابتدا شنیدن زنده را متوقف کنید.")
+                val rates = intArrayOf(16000, 44100, 48000)
+                var selectedRate = 0
+                var minBytes = 0
+                for (rate in rates) {
+                    val size = AudioRecord.getMinBufferSize(
+                        rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                    )
+                    if (size > 0) { selectedRate = rate; minBytes = size; break }
+                }
+                if (selectedRate == 0) throw IllegalStateException("این گوشی هیچ‌یک از نرخ‌های نمونه‌برداری ۱۶، ۴۴٫۱ یا ۴۸ کیلوهرتز را برای میکروفون نپذیرفت.")
+                val bufferBytes = maxOf(minBytes * 2, 8192)
+                testRecorder = AudioRecord(
+                    MediaRecorder.AudioSource.MIC, selectedRate,
+                    AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferBytes
+                )
+                if (testRecorder.state != AudioRecord.STATE_INITIALIZED) {
+                    throw IllegalStateException("AudioRecord ساخته شد اما مقداردهی اولیه نشد؛ state=${testRecorder.state}, rate=$selectedRate")
+                }
+                testRecorder.startRecording()
+                if (testRecorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    throw IllegalStateException("startRecording اجرا شد اما ضبط فعال نشد؛ recordingState=${testRecorder.recordingState}")
+                }
+                val buffer = ShortArray(maxOf(bufferBytes / 2, 2048))
+                var frames = 0L
+                var peak = 0
+                var sumSquares = 0.0
+                val started = System.currentTimeMillis()
+                while (System.currentTimeMillis() - started < 2500) {
+                    val n = testRecorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
+                    if (n < 0) throw IllegalStateException("AudioRecord.read خطا داد: $n")
+                    for (i in 0 until n) {
+                        val v = buffer[i].toInt()
+                        peak = maxOf(peak, kotlin.math.abs(v))
+                        sumSquares += v.toDouble() * v.toDouble()
+                    }
+                    frames += n
+                }
+                val rms = if (frames > 0) sqrt(sumSquares / frames).toInt() else 0
+                val result = "آزمایش مستقل میکروفون: ضبط فعال شد؛ نرخ=$selectedRate Hz، نمونه=$frames، RMS=$rms، قله=$peak."
+                main.post { onResult(result) }
+            } catch (e: Exception) {
+                val result = "آزمایش مستقل میکروفون ناموفق: ${e.localizedMessage ?: e.javaClass.simpleName}"
+                main.post { onResult(result) }
+            } finally {
+                try { testRecorder?.stop() } catch (_: Exception) {}
+                try { testRecorder?.release() } catch (_: Exception) {}
+            }
+        }
+    }
+
     fun start(events: Events) {
         val loaded = model ?: run { events.onError("مدل فارسی هنوز آماده نیست."); return }
         if (capturing.get()) return
