@@ -45,6 +45,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     var partialText by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf("برای شروع، گوشی مکالمه را روی بلندگو بگذارید و این گوشی را نزدیک آن قرار دهید.") }
     var status by remember { mutableStateOf("آماده · تشخیص گفتار فقط روی همین گوشی، در صورت پشتیبانی") }
+    var lastEngineStage by remember { mutableStateOf("هنوز آماده‌سازی شروع نشده است.") }
     var category by remember { mutableStateOf("عمومی") }
     var confidence by remember { mutableStateOf("—") }
     var nextQuestions by remember { mutableStateOf(listOf<String>()) }
@@ -76,13 +77,14 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
         listening = false
         acceptFinalAfterStop = true
         engine.stop()
-        status = "شنیدن متوقف شد؛ در حال نهایی‌سازی متن تشخیص‌داده‌شده… فایل صوتی ذخیره نمی‌شود."
+        val stageAtStop = status
+        status = "شنیدن متوقف شد؛ مرحلهٔ آخر موتور: $lastEngineStage. وضعیت هنگام توقف: $stageAtStop. در حال نهایی‌سازی متن؛ فایل صوتی ذخیره نمی‌شود."
         mainHandler.postDelayed({
             if (acceptFinalAfterStop) {
                 status = when {
                     customerText.isNotBlank() -> "متن تشخیص‌داده‌شده نگه داشته شد؛ فایل صوتی ذخیره نمی‌شود."
                     partialText.isNotBlank() -> "متن بالا پیش‌نویس تشخیص گفتار است؛ نتیجه نهایی دریافت نشد. فایل صوتی ذخیره نمی‌شود."
-                    else -> "گفتاری برای تبدیل به متن دریافت نشد؛ فایل صوتی هم ذخیره نمی‌شود. برای آزمایش، دوباره شروع کنید و چند ثانیه واضح صحبت کنید."
+                    else -> "متنی دریافت نشد. مرحلهٔ آخر موتور: $lastEngineStage. وضعیت پیش از توقف: $stageAtStop. این گزارش علت را پنهان نمی‌کند؛ همین دو مورد برای عیب‌یابی ثبت شده‌اند."
                 }
             }
         }, 2500L)
@@ -97,7 +99,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
         }, 8000)
         engine.start(object : PersianVoskEngine.Events {
             override fun onAudioStarted() {
-                mainHandler.post { audioStarted = true; status = "میکروفون واقعاً فعال شد؛ در حال دریافت نمونه صوتی…" }
+                mainHandler.post { audioStarted = true; lastEngineStage = "میکروفون شروع به ضبط کرد."; status = "میکروفون واقعاً فعال شد؛ در حال دریافت نمونه صوتی…" }
             }
             override fun onAudioLevel(rms: Int, peak: Int, totalFrames: Long) {
                 mainHandler.post {
@@ -141,6 +143,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                         audioStarted = false
                         listening = false
                         partialText = ""
+                        lastEngineStage = message
                         status = message
                         engine.stop()
                     }
@@ -166,23 +169,26 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
         audioRms = 0
         audioPeak = 0
         audioFrames = 0L
+        lastEngineStage = "شروع درخواست آماده‌سازی مدل فارسی."
         status = "در حال آماده‌سازی موتور فارسی آفلاین…"
-        // Diagnostic watchdog: if the initial state survives, the preparation callback/worker did not report progress.
+        // One watchdog checks the entire startup path; it does not depend on a particular status string.
         mainHandler.postDelayed({
-            if (listening && !audioStarted && (status == "در حال آماده‌سازی موتور فارسی آفلاین…" || status.startsWith("درخواست آماده‌سازی موتور فارسی ثبت شد"))) {
-                status = "پس از ۲۰ ثانیه هیچ مرحله‌ای از آماده‌سازی گزارش نشد؛ احتمال توقف صف پردازش یا اجرای موتور وجود دارد. برنامه را متوقف و دوباره اجرا کنید؛ اگر تکرار شد، متن همین وضعیت را ارسال کنید."
+            if (listening && !audioStarted) {
+                status = "مهلت راه‌اندازی به پایان رسید؛ میکروفون هنوز شروع نشده است. آخرین مرحلهٔ ثبت‌شده: $lastEngineStage. اگر دانلود مدل تمام شده، احتمالاً بارگذاری موتور یا شروع AudioRecord متوقف شده است."
             }
-        }, 20_000L)
+        }, 90_000L)
         engine.prepare(
-            onProgress = { message -> if (listening) status = message },
+            onProgress = { message -> if (listening) { lastEngineStage = message; status = message } },
             onReady = {
                 if (listening) {
+                    lastEngineStage = "مدل فارسی بارگذاری شد؛ فراخوانی شروع ضبط."
                     status = "مدل فارسی آماده است؛ میکروفون فعال می‌شود…"
                     beginVoskListening()
                 }
             },
             onError = { message ->
                 listening = false
+                lastEngineStage = message
                 status = message + " برای دریافت اولیه مدل، اینترنت و فضای خالی کافی لازم است."
             }
         )
