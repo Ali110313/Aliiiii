@@ -96,10 +96,15 @@ class PersianVoskEngine(private val context: Context) {
                     temp.deleteRecursively()
                     archive.delete()
                 }
-                model = Model(modelDir.absolutePath)
+                main.post { onProgress("مدل روی گوشی استخراج شد؛ در حال بارگذاری کتابخانه تشخیص گفتار…") }
+                // Native Vosk initialization can fail with LinkageError, not only Exception.
+                // Surface both kinds of failures instead of leaving the UI on the initial status.
+                val loadedModel = Model(modelDir.absolutePath)
+                model = loadedModel
                 main.post(onReady)
-            } catch (e: Exception) {
-                main.post { onError("آماده‌سازی موتور فارسی ناموفق بود: ${e.localizedMessage ?: "خطای ناشناخته"}") }
+            } catch (t: Throwable) {
+                val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                main.post { onError("آماده‌سازی موتور فارسی ناموفق بود (${t.javaClass.simpleName}): $detail") }
             }
         }
     }
