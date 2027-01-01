@@ -90,7 +90,14 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 mainHandler.post { audioStarted = true; status = "میکروفون واقعاً فعال شد؛ در حال دریافت نمونه صوتی…" }
             }
             override fun onAudioLevel(rms: Int, peak: Int, totalFrames: Long) {
-                mainHandler.post {\n                    audioRms = rms; audioPeak = peak; audioFrames = totalFrames\n                    if (listening && totalFrames > 0 && partialText.isBlank()) {\n                        status = if (rms > 0) \"صدا از میکروفون دریافت می‌شود؛ موتور فارسی در حال تشخیص گفتار است…\" else \"میکروفون فعال است، اما شدت صدای دریافتی صفر است.\"\n                    }\n                }
+                mainHandler.post {
+                    audioRms = rms
+                    audioPeak = peak
+                    audioFrames = totalFrames
+                    if (listening && totalFrames > 0 && partialText.isBlank()) {
+                        status = if (rms > 0) "صدا از میکروفون دریافت می‌شود؛ موتور فارسی در حال تشخیص گفتار است…" else "میکروفون فعال است، اما شدت صدای دریافتی صفر است."
+                    }
+                }
             }
             override fun onPartial(text: String) {
                 mainHandler.post {
