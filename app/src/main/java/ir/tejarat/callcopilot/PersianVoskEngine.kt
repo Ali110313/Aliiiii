@@ -104,7 +104,7 @@ class PersianVoskEngine(private val context: Context) {
             speech = SpeechService(recognizer, 16000.0f).also { service ->
                 service.startListening(object : RecognitionListener {
                     override fun onPartialResult(hypothesis: String?) {
-                        val text = parseText(hypothesis)
+                        val text = parsePartial(hypothesis)
                         if (text.isNotBlank()) events.onPartial(text)
                     }
                     override fun onResult(hypothesis: String?) {
@@ -139,6 +139,11 @@ class PersianVoskEngine(private val context: Context) {
     }
     private fun parseText(json: String?): String = try {
         JSONObject(json ?: "{}").optString("text", "").trim()
+    } catch (_: Exception) { "" }
+
+    // Vosk partial hypotheses use the JSON key "partial", not "text".
+    private fun parsePartial(json: String?): String = try {
+        JSONObject(json ?: "{}").optString("partial", "").trim()
     } catch (_: Exception) { "" }
 
     companion object {
