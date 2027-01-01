@@ -16,6 +16,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipFile
 import kotlin.math.sqrt
 
 class PersianVoskEngine(private val context: Context) {
@@ -37,75 +38,122 @@ class PersianVoskEngine(private val context: Context) {
 
     fun prepare(onProgress: (String) -> Unit, onReady: () -> Unit, onError: (String) -> Unit) {
         if (model != null) { main.post(onReady); return }
-        prepareExecutor.execute {
-            try {
-                val root = File(context.filesDir, "vosk-fa-model")
-                val modelDir = File(root, "vosk-model-small-fa-0.42")
-                if (!File(modelDir, "am/final.mdl").exists()) {
-                    root.mkdirs()
-                    val archive = File(root, "model-fa.zip")
-                    if (!archive.exists() || archive.length() < 45_000_000L) {
-                        main.post { onProgress("دریافت مدل فارسی آفلاین (حدود ۵۳ مگابایت)…") }
-                        val connection = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 20000
-                            readTimeout = 60000
-                            instanceFollowRedirects = true
-                            setRequestProperty("User-Agent", "TejaratCallCopilot/1.0")
-                        }
-                        try {
-                            connection.connect()
-                            if (connection.responseCode !in 200..299) throw Exception("خطای دریافت مدل: HTTP ${connection.responseCode}")
-                            connection.inputStream.use { input ->
-                                FileOutputStream(archive).use { output ->
-                                    val buffer = ByteArray(64 * 1024)
-                                    var total = 0L
-                                    while (true) {
-                                        val count = input.read(buffer)
-                                        if (count < 0) break
-                                        output.write(buffer, 0, count)
-                                        total += count
-                                        if (total % (2L * 1024 * 1024) < buffer.size) {
-                                            val mb = total / (1024 * 1024)
-                                            main.post { onProgress("دریافت مدل فارسی: $mb مگابایت…") }
+        // Report before queueing: the UI must never remain indefinitely on its generic initial message.
+        main.post { onProgress("درخواست آماده‌سازی موتور فارسی ثبت شد؛ در حال راه‌اندازی پردازش…") }
+        try {
+            prepareExecutor.execute {
+                try {
+                    main.post { onProgress("پردازش آماده‌سازی شروع شد؛ در حال بررسی مدل ذخیره‌شده…") }
+                    val root = File(context.filesDir, "vosk-fa-model")
+                    val modelDir = File(root, "vosk-model-small-fa-0.42")
+                    if (!File(modelDir, "am/final.mdl").let { it.isFile && it.length() > 1_000_000L }) {
+                        root.mkdirs()
+                        val archive = File(root, "model-fa.zip")
+                        // A previous interrupted download must never be mistaken for a complete archive.
+                        if (!isValidModelArchive(archive)) {
+                            archive.delete()
+                            val partial = File(root, "model-fa.zip.part")
+                            partial.delete()
+                            main.post { onProgress("اتصال به منبع مدل فارسی؛ دریافت اولیه حدود ۵۳ مگابایت است…") }
+                            val connection = (URL(MODEL_URL).openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 20000
+                                readTimeout = 60000
+                                instanceFollowRedirects = true
+                                setRequestProperty("User-Agent", "TejaratCallCopilot/1.0")
+                            }
+                            try {
+                                connection.connect()
+                                if (connection.responseCode !in 200..299) {
+                                    throw java.io.IOException("خطای دریافت مدل: HTTP ${connection.responseCode}")
+                                }
+                                connection.inputStream.use { input ->
+                                    FileOutputStream(partial).use { output ->
+                                        val buffer = ByteArray(64 * 1024)
+                                        var total = 0L
+                                        while (true) {
+                                            val count = input.read(buffer)
+                                            if (count < 0) break
+                                            output.write(buffer, 0, count)
+                                            total += count
+                                            if (total % (2L * 1024 * 1024) < buffer.size) {
+                                                val mb = total / (1024 * 1024)
+                                                main.post { onProgress("دریافت مدل فارسی: $mb مگابایت…") }
+                                            }
                                         }
+                                        output.fd.sync()
                                     }
                                 }
+                            } finally { connection.disconnect() }
+                            if (!isValidModelArchive(partial)) {
+                                partial.delete()
+                                throw java.io.IOException("فایل دریافتی مدل ناقص یا ZIP معتبر نیست؛ اینترنت را بررسی و دوباره تلاش کنید.")
                             }
-                        } finally { connection.disconnect() }
-                    }
-                    main.post { onProgress("استخراج و آماده‌سازی مدل فارسی…") }
-                    val temp = File(root, "extracting").apply { deleteRecursively(); mkdirs() }
-                    java.util.zip.ZipInputStream(BufferedInputStream(archive.inputStream())).use { zip ->
-                        var entry = zip.nextEntry
-                        val canonicalRoot = temp.canonicalPath + File.separator
-                        while (entry != null) {
-                            val output = File(temp, entry.name)
-                            if (!output.canonicalPath.startsWith(canonicalRoot)) throw SecurityException("مسیر نامعتبر در فایل مدل")
-                            if (entry.isDirectory) output.mkdirs() else {
-                                output.parentFile?.mkdirs()
-                                FileOutputStream(output).use { out -> zip.copyTo(out) }
+                            if (!partial.renameTo(archive)) {
+                                partial.delete()
+                                throw java.io.IOException("ذخیره فایل مدل در حافظه گوشی ناموفق بود.")
                             }
-                            zip.closeEntry()
-                            entry = zip.nextEntry
+                        }
+                        main.post { onProgress("فایل مدل معتبر است؛ استخراج مدل فارسی شروع شد…") }
+                        val temp = File(root, "extracting").apply { deleteRecursively(); mkdirs() }
+                        try {
+                            java.util.zip.ZipInputStream(BufferedInputStream(archive.inputStream())).use { zip ->
+                                var entry = zip.nextEntry
+                                val canonicalRoot = temp.canonicalPath + File.separator
+                                while (entry != null) {
+                                    val output = File(temp, entry.name)
+                                    if (!output.canonicalPath.startsWith(canonicalRoot)) {
+                                        throw SecurityException("مسیر نامعتبر در فایل مدل")
+                                    }
+                                    if (entry.isDirectory) output.mkdirs() else {
+                                        output.parentFile?.mkdirs()
+                                        FileOutputStream(output).use { out -> zip.copyTo(out) }
+                                    }
+                                    zip.closeEntry()
+                                    entry = zip.nextEntry
+                                }
+                            }
+                            val extracted = File(temp, "vosk-model-small-fa-0.42")
+                            if (!File(extracted, "am/final.mdl").let { it.isFile && it.length() > 1_000_000L }) {
+                                throw java.io.IOException("فایل مدل فارسی پس از استخراج ناقص یا نامعتبر است.")
+                            }
+                            if (modelDir.exists() && !modelDir.deleteRecursively()) {
+                                throw java.io.IOException("پاک‌سازی مدل ناقص قبلی ناموفق بود.")
+                            }
+                            if (!extracted.renameTo(modelDir)) {
+                                throw java.io.IOException("ذخیره مدل استخراج‌شده در حافظه گوشی ناموفق بود.")
+                            }
+                            archive.delete()
+                        } finally {
+                            temp.deleteRecursively()
                         }
                     }
-                    val extracted = File(temp, "vosk-model-small-fa-0.42")
-                    if (!File(extracted, "am/final.mdl").exists()) throw Exception("فایل مدل فارسی ناقص یا نامعتبر است.")
-                    if (modelDir.exists()) modelDir.deleteRecursively()
-                    if (!extracted.renameTo(modelDir)) throw Exception("ذخیره مدل در حافظه گوشی ناموفق بود.")
-                    temp.deleteRecursively()
-                    archive.delete()
+                    main.post { onProgress("مدل روی گوشی آماده است؛ در حال بارگذاری موتور بومی تشخیص گفتار…") }
+                    val loadedModel = Model(modelDir.absolutePath)
+                    model = loadedModel
+                    main.post(onReady)
+                } catch (t: Throwable) {
+                    val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+                    main.post { onError("آماده‌سازی موتور فارسی ناموفق بود (${t.javaClass.simpleName}): $detail") }
                 }
-                main.post { onProgress("مدل روی گوشی استخراج شد؛ در حال بارگذاری کتابخانه تشخیص گفتار…") }
-                // Native Vosk initialization can fail with LinkageError, not only Exception.
-                // Surface both kinds of failures instead of leaving the UI on the initial status.
-                val loadedModel = Model(modelDir.absolutePath)
-                model = loadedModel
-                main.post(onReady)
-            } catch (t: Throwable) {
-                val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-                main.post { onError("آماده‌سازی موتور فارسی ناموفق بود (${t.javaClass.simpleName}): $detail") }
             }
+        } catch (t: Throwable) {
+            val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            main.post { onError("اجرای پردازش آماده‌سازی ناموفق بود (${t.javaClass.simpleName}): $detail") }
+        }
+    }
+
+    /** Validate the ZIP central directory and the actual acoustic model entry, not merely its byte size. */
+    private fun isValidModelArchive(file: File): Boolean {
+        if (!file.isFile || file.length() < 1_000_000L) return false
+        return try {
+            ZipFile(file).use { zip ->
+                val entry = zip.entries().asSequence().firstOrNull {
+                    !it.isDirectory && it.name.endsWith("vosk-model-small-fa-0.42/am/final.mdl")
+                }
+                entry != null && entry.size > 1_000_000L
+            }
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -230,7 +278,7 @@ class PersianVoskEngine(private val context: Context) {
                 }
                 val finalText = parseText(localRecognizer.finalResult)
                 if (finalText.isNotBlank()) main.post { events.onFinal(finalText) }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (capturing.get()) {
                     main.post { events.onError("خطای ضبط/تشخیص: ${e.localizedMessage ?: e.javaClass.simpleName}") }
                 }
