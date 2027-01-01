@@ -20,6 +20,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import java.util.Locale
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 class MainActivity : ComponentActivity() {
     private var permissionGranted by mutableStateOf(false)
@@ -45,6 +49,10 @@ private fun CopilotScreen(permissionGranted: Boolean, requestPermission: () -> U
     var transcript by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("آماده؛ برای آزمایش میکروفون شروع را بزنید.") }
     var suggestion by remember { mutableStateOf("پس از دریافت متن، پاسخ پیشنهادی اینجا نمایش داده می‌شود.") }
+    var apiKey by remember { mutableStateOf("") }
+    var apiBase by remember { mutableStateOf("https://api.openai.com/v1/chat/completions") }
+    var model by remember { mutableStateOf("gpt-4o-mini") }
+    var aiBusy by remember { mutableStateOf(false) }
     val recognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(context)) SpeechRecognizer.createSpeechRecognizer(context) else null
     }
@@ -142,7 +150,50 @@ private fun CopilotScreen(permissionGranted: Boolean, requestPermission: () -> U
                 modifier = Modifier.fillMaxWidth().heightIn(min = 130.dp),
                 placeholder = { Text("در تماس، خلاصه حرف مشتری را اینجا تایپ یا دیکته کن…") }
             )
-            Text("پاسخ پیشنهادی", style = MaterialTheme.typography.titleMedium)
+            Text("دستیار هوش مصنوعی آنلاین", style = MaterialTheme.typography.titleLarge)
+            Text("برای استفاده، کلید API ارائه‌دهنده را وارد کن. کلید فقط تا بسته‌شدن برنامه در حافظه می‌ماند و در فایل APK قرار داده نشده است.", style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, modifier = Modifier.fillMaxWidth(), label = { Text("کلید API") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+            OutlinedTextField(value = model, onValueChange = { model = it }, modifier = Modifier.fillMaxWidth(), label = { Text("نام مدل") }, singleLine = true)
+            OutlinedTextField(value = apiBase, onValueChange = { apiBase = it }, modifier = Modifier.fillMaxWidth(), label = { Text("نشانی API سازگار با OpenAI") }, singleLine = true)
+            Button(onClick = {
+                val question = transcript.trim()
+                if (apiKey.isBlank()) { status = "ابتدا کلید API را وارد کنید." }
+                else if (question.isBlank()) { status = "ابتدا متن یا خلاصه صحبت مشتری را وارد کنید." }
+                else {
+                    aiBusy = true
+                    status = "در حال دریافت پاسخ از هوش مصنوعی آنلاین…"
+                    Thread {
+                        try {
+                            val conn = (URL(apiBase.trim()).openConnection() as HttpURLConnection)
+                            conn.requestMethod = "POST"
+                            conn.connectTimeout = 20000
+                            conn.readTimeout = 45000
+                            conn.doOutput = true
+                            conn.setRequestProperty("Content-Type", "application/json")
+                            conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim())
+                            val body = JSONObject().apply {
+                                put("model", model.trim())
+                                put("temperature", 0.3)
+                                put("messages", org.json.JSONArray().apply {
+                                    put(JSONObject().put("role", "system").put("content", "تو دستیار حرفه‌ای مکالمات بانک تجارت هستی. فقط به فارسی پاسخ بده. پاسخ پیشنهادی کوتاه، مؤدبانه، دقیق و قابل گفتن در تماس باشد. درباره نرخ، سقف، کارمزد، شرایط طرح‌ها، مدارک و زمان‌بندی هیچ عدد یا قاعده‌ای را حدس نزن؛ اگر داده رسمی در متن نیست بگو باید از سامانه یا بخشنامه جاری استعلام شود. هرگز رمز، رمز پویا، CVV2 یا اطلاعات محرمانه مشتری را درخواست نکن. اطلاعات مشتری را تکرار یا افشا نکن. اگر موضوع شکایت است، همدلی کن و مسیر پیگیری رسمی را پیشنهاد بده. خروجی را در قالب یک پاسخ آماده برای کارمند بانک بنویس."))
+                                    put(JSONObject().put("role", "user").put("content", question))
+                                })
+                            }
+                            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                            val code = conn.responseCode
+                            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                            val raw = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            conn.disconnect()
+                            if (code !in 200..299) throw Exception("خطای سرویس ($code): " + raw.take(500))
+                            val answer = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+                            android.os.Handler(mainLooper).post { suggestion = answer; status = "پاسخ هوش مصنوعی دریافت شد."; aiBusy = false }
+                        } catch (e: Exception) {
+                            android.os.Handler(mainLooper).post { status = "ارتباط با هوش مصنوعی ناموفق بود: " + (e.localizedMessage ?: "خطای شبکه"); aiBusy = false }
+                        }
+                    }.start()
+                }
+            }, enabled = !aiBusy, modifier = Modifier.fillMaxWidth()) { Text(if (aiBusy) "در حال پردازش…" else "دریافت پاسخ هوش مصنوعی") }
+\n            Text("پاسخ پیشنهادی", style = MaterialTheme.typography.titleMedium)
             Card { Text(suggestion, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyLarge) }
             OutlinedButton(onClick = {
                 transcript = ""
