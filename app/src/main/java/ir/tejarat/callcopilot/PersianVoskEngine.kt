@@ -301,8 +301,10 @@ class PersianVoskEngine(private val context: Context) {
     }
 
     fun stop() {
+        // Do not call AudioRecord.stop() from the UI thread: it can abort the blocking read
+        // and skip Recognizer.finalResult, losing the final utterance. The worker exits after
+        // its current bounded read and flushes finalResult before releasing the recognizer.
         capturing.set(false)
-        try { recorder?.stop() } catch (_: Exception) {}
     }
 
     fun close() {
