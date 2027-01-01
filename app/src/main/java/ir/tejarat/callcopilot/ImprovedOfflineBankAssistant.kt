@@ -5,6 +5,14 @@ import java.util.Locale
 import kotlin.math.abs
 
 /** Offline multi-domain banking intent engine. Not an LLM; uncertain/current facts are escalated. */
+data class OfflineReply(
+    val category: String,
+    val confidence: String,
+    val reply: String,
+    val questions: List<String>,
+    val status: String
+)
+
 object ImprovedOfflineBankAssistant {
     private data class Rule(val name:String,val keys:List<String>,val answer:String,val questions:List<String>,val priority:Int=1)
     private val rules = listOf(
