@@ -84,7 +84,9 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 status = when {
                     customerText.isNotBlank() -> "متن تشخیص‌داده‌شده نگه داشته شد؛ فایل صوتی ذخیره نمی‌شود."
                     partialText.isNotBlank() -> "متن بالا پیش‌نویس تشخیص گفتار است؛ نتیجه نهایی دریافت نشد. فایل صوتی ذخیره نمی‌شود."
-                    else -> "متنی دریافت نشد. مرحلهٔ آخر موتور: $lastEngineStage. وضعیت پیش از توقف: $stageAtStop. این گزارش علت را پنهان نمی‌کند؛ همین دو مورد برای عیب‌یابی ثبت شده‌اند."
+                    lastEngineStage.contains("دریافت مدل فارسی") || stageAtStop.contains("دریافت مدل فارسی") ->
+                        "مدل فارسی هنوز در حال دانلود است و آماده نشده؛ به همین دلیل هنوز متنی قابل تشخیص نیست. دانلود در پس‌زمینه ادامه دارد؛ برنامه را باز نگه دارید و تا نمایش «میکروفون واقعاً فعال شد» دوباره توقف نزنید. آخرین پیشرفت: $lastEngineStage"
+                    else -> "متنی دریافت نشد. مرحلهٔ آخر موتور: $lastEngineStage. وضعیت پیش از توقف: $stageAtStop."
                 }
             }
         }, 2500L)
@@ -178,12 +180,18 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
             }
         }, 90_000L)
         engine.prepare(
-            onProgress = { message -> if (listening) { lastEngineStage = message; status = message } },
+            onProgress = { message ->
+                lastEngineStage = message
+                // Keep download progress visible even if the user pressed Stop during first-time setup.
+                status = message
+            },
             onReady = {
+                lastEngineStage = "مدل فارسی با موفقیت بارگذاری شد."
                 if (listening) {
-                    lastEngineStage = "مدل فارسی بارگذاری شد؛ فراخوانی شروع ضبط."
                     status = "مدل فارسی آماده است؛ میکروفون فعال می‌شود…"
                     beginVoskListening()
+                } else {
+                    status = "مدل فارسی آماده شد. برای شروع تشخیص گفتار، دکمهٔ شروع شنیدن زنده را بزنید."
                 }
             },
             onError = { message ->
