@@ -193,7 +193,7 @@ class PersianVoskEngine(private val context: Context) {
                 main.post { events.onAudioStarted() }
                 val buffer = ShortArray(bufferBytes / 2)
                 var frames = 0L
-                var lastReport = System.currentTimeMillis()
+                var lastReport = 0L
                 while (capturing.get()) {
                     val count = localRecorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
                     if (count < 0) throw IllegalStateException("خطای خواندن میکروفون: کد $count")
