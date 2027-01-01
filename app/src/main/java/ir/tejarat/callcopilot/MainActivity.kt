@@ -49,6 +49,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     var confidence by remember { mutableStateOf("—") }
     var nextQuestions by remember { mutableStateOf(listOf<String>()) }
     var listening by remember { mutableStateOf(false) }
+    var acceptFinalAfterStop by remember { mutableStateOf(false) }
     var audioStarted by remember { mutableStateOf(false) }
     var audioRms by remember { mutableStateOf(0) }
     var audioPeak by remember { mutableStateOf(0) }
@@ -71,11 +72,20 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     }
 
     fun stopLive() {
+        // Keep the last partial transcript visible while Vosk flushes its final result.
         listening = false
+        acceptFinalAfterStop = true
         engine.stop()
-        audioStarted = false
-        partialText = ""
-        status = "شنیدن متوقف شد؛ صدا ذخیره یا به اینترنت ارسال نشده است."
+        status = "شنیدن متوقف شد؛ در حال نهایی‌سازی متن تشخیص‌داده‌شده… فایل صوتی ذخیره نمی‌شود."
+        mainHandler.postDelayed({
+            if (acceptFinalAfterStop) {
+                status = when {
+                    customerText.isNotBlank() -> "متن تشخیص‌داده‌شده نگه داشته شد؛ فایل صوتی ذخیره نمی‌شود."
+                    partialText.isNotBlank() -> "متن بالا پیش‌نویس تشخیص گفتار است؛ نتیجه نهایی دریافت نشد. فایل صوتی ذخیره نمی‌شود."
+                    else -> "گفتاری برای تبدیل به متن دریافت نشد؛ فایل صوتی هم ذخیره نمی‌شود. برای آزمایش، دوباره شروع کنید و چند ثانیه واضح صحبت کنید."
+                }
+            }
+        }, 2500L)
     }
 
     fun beginVoskListening() {
@@ -110,11 +120,18 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
             }
             override fun onFinal(text: String) {
                 mainHandler.post {
-                    if (listening && text.isNotBlank()) {
+                    // AudioRecord is stopped asynchronously; accept the final Vosk result even
+                    // after the user pressed Stop. Otherwise the last sentence was silently dropped.
+                    if ((listening || acceptFinalAfterStop) && text.isNotBlank()) {
                         customerText = (customerText + " " + text).trim()
                         partialText = ""
                         analyze(customerText)
-                        status = "گفتار فارسی دریافت شد · همچنان گوش می‌دهم"
+                        if (listening) {
+                            status = "گفتار فارسی دریافت شد · همچنان گوش می‌دهم"
+                        } else {
+                            acceptFinalAfterStop = false
+                            status = "متن نهایی مکالمه ثبت شد؛ فایل صوتی ذخیره نشده است."
+                        }
                     }
                 }
             }
@@ -143,6 +160,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
             return
         }
         if (listening) return
+        acceptFinalAfterStop = false
         listening = true
         audioStarted = false
         audioRms = 0
@@ -221,7 +239,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
             if (partialText.isNotBlank()) Text("پیش‌نمایش زنده گفتار (هنوز نهایی نشده): $partialText", color = MaterialTheme.colorScheme.primary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(onClick = { analyze(customerText) }, enabled = customerText.isNotBlank(), modifier = Modifier.weight(1f)) { Text("تحلیل مجدد") }
-                OutlinedButton(onClick = { customerText = ""; partialText = ""; answer = "در انتظار مکالمه بعدی…"; category = "عمومی"; confidence = "—"; nextQuestions = emptyList(); status = "متن مکالمه پاک شد." }, modifier = Modifier.weight(1f)) { Text("پاک‌کردن متن") }
+                OutlinedButton(onClick = { acceptFinalAfterStop = false; customerText = ""; partialText = ""; answer = "در انتظار مکالمه بعدی…"; category = "عمومی"; confidence = "—"; nextQuestions = emptyList(); status = "متن مکالمه پاک شد." }, modifier = Modifier.weight(1f)) { Text("پاک‌کردن متن") }
             }
             Divider()
             Text("پاسخ پیشنهادی برای گفتن به مشتری", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
