@@ -73,7 +73,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
         if (!listening) return
         engine.start(object : PersianVoskEngine.Events {
             override fun onPartial(text: String) {
-                runOnUiThread {
+                (context as? MainActivity)?.runOnUiThread {
                     if (listening) {
                         partialText = text
                         analyze((customerText + " " + text).trim())
