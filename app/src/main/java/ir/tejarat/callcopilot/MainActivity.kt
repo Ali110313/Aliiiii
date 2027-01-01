@@ -115,6 +115,20 @@ private fun CopilotScreen(permissionGranted: Boolean, requestPermission: () -> U
                 )
             }
             Text("وضعیت: " + status, style = MaterialTheme.typography.bodyMedium)
+            Text("راهنمای سریع هنگام تماس", style = MaterialTheme.typography.titleMedium)
+            Text("چون این گوشی نمی‌تواند صدای تماس را به اپ بدهد، موضوع یا اعتراض مشتری را انتخاب کن تا متن پیشنهادی فوراً نمایش داده شود.", style = MaterialTheme.typography.bodySmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { suggestion = quickReply("مشتری درباره طرح ممتاز و شرایط تسهیلات سؤال دارد.") }, modifier = Modifier.weight(1f)) { Text("طرح ممتاز") }
+                OutlinedButton(onClick = { suggestion = quickReply("مشتری درباره باجت و شرایط خرید اقساطی سؤال دارد.") }, modifier = Modifier.weight(1f)) { Text("باجت") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { suggestion = quickReply("مشتری درباره همراه بانک و فعال‌سازی آن سؤال دارد.") }, modifier = Modifier.weight(1f)) { Text("همراه‌بانک") }
+                OutlinedButton(onClick = { suggestion = quickReply("مشتری درباره دستگاه کارتخوان و درگاه پرداخت سؤال دارد.") }, modifier = Modifier.weight(1f)) { Text("کارتخوان/درگاه") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { suggestion = quickReply("مشتری به هزینه‌ها و کارمزد اعتراض دارد.") }, modifier = Modifier.weight(1f)) { Text("هزینه و کارمزد") }
+                OutlinedButton(onClick = { suggestion = quickReply("مشتری اعتماد ندارد و درباره امنیت اطلاعات نگران است.") }, modifier = Modifier.weight(1f)) { Text("اعتماد/امنیت") }
+            }
             if (!permissionGranted) {
                 Button(onClick = requestPermission, modifier = Modifier.fillMaxWidth()) { Text("اعطای مجوز میکروفون") }
             }
@@ -122,11 +136,11 @@ private fun CopilotScreen(permissionGranted: Boolean, requestPermission: () -> U
                 Button(onClick = { startListening() }, enabled = !listening, modifier = Modifier.weight(1f)) { Text("شروع دریافت گفتار") }
                 OutlinedButton(onClick = { recognizer?.stopListening(); listening = false; status = "متوقف شد." }, enabled = listening, modifier = Modifier.weight(1f)) { Text("توقف") }
             }
-            Text("متن تشخیص‌داده‌شده", style = MaterialTheme.typography.titleMedium)
+            Text("یادداشت یا متن مشتری", style = MaterialTheme.typography.titleMedium)
             OutlinedTextField(
                 value = transcript, onValueChange = { transcript = it; suggestion = suggestReply(it) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 130.dp),
-                placeholder = { Text("متن گفتار اینجا نمایش داده می‌شود…") }
+                placeholder = { Text("در تماس، خلاصه حرف مشتری را اینجا تایپ یا دیکته کن…") }
             )
             Text("پاسخ پیشنهادی", style = MaterialTheme.typography.titleMedium)
             Card { Text(suggestion, modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodyLarge) }
@@ -141,6 +155,16 @@ private fun CopilotScreen(permissionGranted: Boolean, requestPermission: () -> U
             )
         }
     }
+}
+
+private fun quickReply(text: String): String = when {
+    text.contains("طرح ممتاز") -> "برای اینکه شرایط را دقیق و منصفانه بررسی کنیم، ابتدا مبلغ موردنیاز و زمان مدنظر شما را مشخص می‌کنیم. سپس مدت سپرده‌گذاری، محدودیت برداشت، وثایق، هزینه‌ها و مجموع بازپرداخت را طبق ضوابط روز بانک بررسی می‌کنم. تا پیش از استعلام سامانه، سقف یا نرخ قطعی اعلام نمی‌کنم."
+    text.contains("باجت") -> "باجت را بر اساس نیاز خرید و شرایط فعلی شما توضیح می‌دهم. لطفاً ابتدا بفرمایید چه نوع خریدی مدنظر دارید؛ سپس فروشگاه‌های طرف قرارداد، اعتبار قابل استفاده، اقساط، کارمزد و شرایط بازپرداخت را از اطلاعات به‌روز بررسی می‌کنیم."
+    text.contains("همراه بانک") -> "برای راه‌اندازی همراه‌بانک، مرحله‌به‌مرحله از مسیر رسمی بانک راهنمایی‌تان می‌کنم. لطفاً رمز، رمز پویا، CVV2 یا اطلاعات محرمانه را برای هیچ‌کس ارسال نکنید؛ اگر خطا دارید، متن خطا را بفرمایید تا مسیر درست را مشخص کنیم."
+    text.contains("کارتخوان") -> "برای انتخاب کارتخوان یا درگاه، نوع فعالیت، تعداد تراکنش و نیاز تسویه شما مهم است. شرایط پذیرندگی، مدارک، زمان تسویه، هزینه‌ها و پشتیبانی را طبق ضوابط جاری بررسی می‌کنم و قبل از آن وعده زمان یا هزینه قطعی نمی‌دهم."
+    text.contains("هزینه") -> "حق دارید هزینه نهایی را قبل از تصمیم بدانید. اجازه بدهید همه هزینه‌های مستقیم و جانبی را جداگانه بررسی کنیم و مبلغ نهایی را از تعرفه و سامانه رسمی اعلام کنم؛ صرفاً به یک عنوان یا نرخ اسمی اکتفا نمی‌کنیم."
+    text.contains("امنیت") -> "نگرانی شما درباره امنیت کاملاً قابل‌درک است. اطلاعات محرمانه‌ای مثل رمز، رمز پویا و CVV2 را از شما نمی‌خواهم. هر اقدام را فقط از مسیر رسمی بانک و با توضیح روشن درباره مجوزها و نحوه استفاده انجام می‌دهیم."
+    else -> suggestReply(text)
 }
 
 private fun suggestReply(text: String): String {
