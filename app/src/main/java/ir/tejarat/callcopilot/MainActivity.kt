@@ -53,6 +53,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     var audioRms by remember { mutableStateOf(0) }
     var audioPeak by remember { mutableStateOf(0) }
     var audioFrames by remember { mutableStateOf(0L) }
+    var micTestResult by remember { mutableStateOf("آزمایش مستقل میکروفون هنوز انجام نشده است.") }
     var consentConfirmed by remember { mutableStateOf(false) }
     val engine = remember { PersianVoskEngine(context.applicationContext) }
     DisposableEffect(engine) {
@@ -185,6 +186,15 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 Button(onClick = { startLive() }, enabled = !listening, modifier = Modifier.weight(1f)) { Text("شروع شنیدن زنده") }
                 OutlinedButton(onClick = { stopLive() }, enabled = listening, modifier = Modifier.weight(1f)) { Text("توقف") }
             }
+            OutlinedButton(
+                onClick = {
+                    status = "در حال آزمایش مستقل سخت‌افزار میکروفون…"
+                    engine.testMicrophone { result -> micTestResult = result; status = result }
+                },
+                enabled = !listening,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("آزمایش مستقل میکروفون (بدون موتور فارسی)") }
+            Text(micTestResult, style = MaterialTheme.typography.bodySmall)
             if (!micGranted) TextButton(onClick = requestMic) { Text("صدور مجوز میکروفون") }
             Text("موتور تشخیص فارسی Vosk روی خود گوشی اجرا می‌شود. فقط برای دریافت اولیه مدل به اینترنت نیاز است؛ پس از نصب مدل، تشخیص گفتار آفلاین است.", style = MaterialTheme.typography.bodySmall)
             Divider()
