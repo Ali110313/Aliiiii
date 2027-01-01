@@ -186,7 +186,7 @@ private fun CopilotScreen(permissionGranted: Boolean, requestPermission: () -> U
                             conn.disconnect()
                             if (code !in 200..299) throw Exception("خطای سرویس ($code): " + raw.take(500))
                             val answer = JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-                            android.os.Handler(mainLooper).post { suggestion = answer; status = "پاسخ هوش مصنوعی دریافت شد."; aiBusy = false }
+                            android.os.Handler(context.mainLooper).post { suggestion = answer; status = "پاسخ هوش مصنوعی دریافت شد."; aiBusy = false }
                         } catch (e: Exception) {
                             android.os.Handler(mainLooper).post { status = "ارتباط با هوش مصنوعی ناموفق بود: " + (e.localizedMessage ?: "خطای شبکه"); aiBusy = false }
                         }
