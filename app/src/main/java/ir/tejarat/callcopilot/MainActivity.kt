@@ -49,6 +49,10 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     var confidence by remember { mutableStateOf("—") }
     var nextQuestions by remember { mutableStateOf(listOf<String>()) }
     var listening by remember { mutableStateOf(false) }
+    var audioStarted by remember { mutableStateOf(false) }
+    var audioRms by remember { mutableStateOf(0) }
+    var audioPeak by remember { mutableStateOf(0) }
+    var audioFrames by remember { mutableStateOf(0L) }
     var consentConfirmed by remember { mutableStateOf(false) }
     val engine = remember { PersianVoskEngine(context.applicationContext) }
     DisposableEffect(engine) {
@@ -68,6 +72,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     fun stopLive() {
         listening = false
         engine.stop()
+        audioStarted = false
         partialText = ""
         status = "شنیدن متوقف شد؛ صدا ذخیره یا به اینترنت ارسال نشده است."
     }
@@ -80,6 +85,12 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
             }
         }, 8000)
         engine.start(object : PersianVoskEngine.Events {
+            override fun onAudioStarted() {
+                mainHandler.post { audioStarted = true; status = "میکروفون واقعاً فعال شد؛ در حال دریافت نمونه صوتی…" }
+            }
+            override fun onAudioLevel(rms: Int, peak: Int, totalFrames: Long) {
+                mainHandler.post { audioRms = rms; audioPeak = peak; audioFrames = totalFrames }
+            }
             override fun onPartial(text: String) {
                 mainHandler.post {
                     if (listening) {
@@ -102,6 +113,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
             override fun onError(message: String) {
                 mainHandler.post {
                     if (listening) {
+                        audioStarted = false
                         listening = false
                         partialText = ""
                         status = message
@@ -124,6 +136,10 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
         }
         if (listening) return
         listening = true
+        audioStarted = false
+        audioRms = 0
+        audioPeak = 0
+        audioFrames = 0L
         status = "در حال آماده‌سازی موتور فارسی آفلاین…"
         engine.prepare(
             onProgress = { message -> if (listening) status = message },
@@ -164,6 +180,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 }
             }
             Text("وضعیت: $status", style = MaterialTheme.typography.bodySmall)
+            Text("عیب‌یابی میکروفون: ${if (audioStarted) "فعال" else "هنوز فعال نشده"} · شدت صدا RMS: $audioRms · قله صدا: $audioPeak · نمونه‌های دریافت‌شده: $audioFrames", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(onClick = { startLive() }, enabled = !listening, modifier = Modifier.weight(1f)) { Text("شروع شنیدن زنده") }
                 OutlinedButton(onClick = { stopLive() }, enabled = listening, modifier = Modifier.weight(1f)) { Text("توقف") }
