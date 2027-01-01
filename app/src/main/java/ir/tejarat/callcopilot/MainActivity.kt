@@ -3,6 +3,8 @@ package ir.tejarat.callcopilot
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +40,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var customerText by remember { mutableStateOf("") }
     var partialText by remember { mutableStateOf("") }
     var answer by remember { mutableStateOf("برای شروع، گوشی مکالمه را روی بلندگو بگذارید و این گوشی را نزدیک آن قرار دهید.") }
@@ -73,7 +76,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
         if (!listening) return
         engine.start(object : PersianVoskEngine.Events {
             override fun onPartial(text: String) {
-                (context as? MainActivity)?.runOnUiThread {
+                mainHandler.post {
                     if (listening) {
                         partialText = text
                         analyze((customerText + " " + text).trim())
@@ -82,7 +85,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 }
             }
             override fun onFinal(text: String) {
-                runOnUiThread {
+                mainHandler.post {
                     if (listening && text.isNotBlank()) {
                         customerText = (customerText + " " + text).trim()
                         partialText = ""
@@ -92,7 +95,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
                 }
             }
             override fun onError(message: String) {
-                runOnUiThread {
+                mainHandler.post {
                     if (listening) {
                         listening = false
                         partialText = ""
