@@ -56,7 +56,7 @@ private fun OfflineCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     DisposableEffect(recognizer) { onDispose { recognizer?.destroy() } }
 
     fun analyze(text: String) {
-        val result = OfflineBankAssistant.respond(text)
+        val result = ImprovedOfflineBankAssistant.respond(text)
         answer = result.reply
         category = result.category
         confidence = result.confidence
@@ -173,7 +173,7 @@ private fun OfflineCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
     }
 }
 
-private data class OfflineReply(
+data class OfflineReply(
     val category: String,
     val confidence: String,
     val reply: String,
@@ -181,7 +181,7 @@ private data class OfflineReply(
     val status: String
 )
 
-private object OfflineBankAssistant {
+object OfflineBankAssistant {
     private data class Rule(
         val category: String,
         val keywords: List<String>,
