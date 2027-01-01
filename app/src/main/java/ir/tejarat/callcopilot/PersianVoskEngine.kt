@@ -1,35 +1,43 @@
 package ir.tejarat.callcopilot
 
 import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener
-import org.vosk.android.SpeechService
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.zip.ZipInputStream
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.sqrt
 
 class PersianVoskEngine(private val context: Context) {
     interface Events {
         fun onPartial(text: String)
         fun onFinal(text: String)
         fun onError(message: String)
+        fun onAudioStarted() {}
+        fun onAudioLevel(rms: Int, peak: Int, totalFrames: Long) {}
     }
-    private val executor = Executors.newSingleThreadExecutor()
+
+    private val prepareExecutor = Executors.newSingleThreadExecutor()
+    private val audioExecutor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var model: Model? = null
-    private var speech: SpeechService? = null
+    @Volatile private var recorder: AudioRecord? = null
+    @Volatile private var recognizer: Recognizer? = null
+    private val capturing = AtomicBoolean(false)
 
     fun prepare(onProgress: (String) -> Unit, onReady: () -> Unit, onError: (String) -> Unit) {
         if (model != null) { main.post(onReady); return }
-        executor.execute {
+        prepareExecutor.execute {
             try {
                 val root = File(context.filesDir, "vosk-fa-model")
                 val modelDir = File(root, "vosk-model-small-fa-0.42")
@@ -67,7 +75,7 @@ class PersianVoskEngine(private val context: Context) {
                     }
                     main.post { onProgress("استخراج و آماده‌سازی مدل فارسی…") }
                     val temp = File(root, "extracting").apply { deleteRecursively(); mkdirs() }
-                    ZipInputStream(BufferedInputStream(archive.inputStream())).use { zip ->
+                    java.util.zip.ZipInputStream(BufferedInputStream(archive.inputStream())).use { zip ->
                         var entry = zip.nextEntry
                         val canonicalRoot = temp.canonicalPath + File.separator
                         while (entry != null) {
@@ -98,50 +106,101 @@ class PersianVoskEngine(private val context: Context) {
 
     fun start(events: Events) {
         val loaded = model ?: run { events.onError("مدل فارسی هنوز آماده نیست."); return }
-        stop()
-        try {
-            val recognizer = Recognizer(loaded, 16000.0f)
-            speech = SpeechService(recognizer, 16000.0f).also { service ->
-                service.startListening(object : RecognitionListener {
-                    override fun onPartialResult(hypothesis: String?) {
-                        val text = parsePartial(hypothesis)
-                        if (text.isNotBlank()) events.onPartial(text)
+        if (capturing.get()) return
+        audioExecutor.execute {
+            var localRecorder: AudioRecord? = null
+            var localRecognizer: Recognizer? = null
+            try {
+                val sampleRate = 16000
+                val minBytes = AudioRecord.getMinBufferSize(
+                    sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBytes <= 0) throw IllegalStateException("اندازه بافر میکروفون نامعتبر است: $minBytes")
+                val bufferBytes = maxOf(minBytes * 2, 8192)
+                localRecorder = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes
+                )
+                if (localRecorder.state != AudioRecord.STATE_INITIALIZED) {
+                    throw IllegalStateException("AudioRecord مقداردهی اولیه نشد؛ وضعیت=${localRecorder.state}")
+                }
+                localRecognizer = Recognizer(loaded, sampleRate.toFloat())
+                recorder = localRecorder
+                recognizer = localRecognizer
+                localRecorder.startRecording()
+                if (localRecorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    throw IllegalStateException("ضبط میکروفون شروع نشد؛ وضعیت=${localRecorder.recordingState}")
+                }
+                capturing.set(true)
+                main.post { events.onAudioStarted() }
+                val buffer = ShortArray(bufferBytes / 2)
+                var frames = 0L
+                var lastReport = System.currentTimeMillis()
+                while (capturing.get()) {
+                    val count = localRecorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
+                    if (count < 0) throw IllegalStateException("خطای خواندن میکروفون: کد $count")
+                    if (count == 0) continue
+                    var sumSquares = 0.0
+                    var peak = 0
+                    for (i in 0 until count) {
+                        val sample = buffer[i].toInt()
+                        val magnitude = kotlin.math.abs(sample)
+                        if (magnitude > peak) peak = magnitude
+                        sumSquares += sample.toDouble() * sample.toDouble()
                     }
-                    override fun onResult(hypothesis: String?) {
-                        val text = parseText(hypothesis)
-                        if (text.isNotBlank()) events.onFinal(text)
+                    frames += count
+                    val rms = sqrt(sumSquares / count).toInt()
+                    val now = System.currentTimeMillis()
+                    if (now - lastReport >= 1000) {
+                        val reportedFrames = frames
+                        main.post { events.onAudioLevel(rms, peak, reportedFrames) }
+                        lastReport = now
                     }
-                    override fun onFinalResult(hypothesis: String?) {
-                        val text = parseText(hypothesis)
-                        if (text.isNotBlank()) events.onFinal(text)
+                    if (localRecognizer.acceptWaveForm(buffer, count)) {
+                        val finalText = parseText(localRecognizer.result)
+                        if (finalText.isNotBlank()) main.post { events.onFinal(finalText) }
+                    } else {
+                        val partial = parsePartial(localRecognizer.partialResult)
+                        if (partial.isNotBlank()) main.post { events.onPartial(partial) }
                     }
-                    override fun onError(exception: Exception?) {
-                        events.onError("خطای دریافت صدا: ${exception?.localizedMessage ?: "نامشخص"}")
-                    }
-                    override fun onTimeout() { }
-                })
+                }
+                val finalText = parseText(localRecognizer.finalResult)
+                if (finalText.isNotBlank()) main.post { events.onFinal(finalText) }
+            } catch (e: Exception) {
+                if (capturing.get()) {
+                    main.post { events.onError("خطای ضبط/تشخیص: ${e.localizedMessage ?: e.javaClass.simpleName}") }
+                }
+            } finally {
+                capturing.set(false)
+                try { localRecorder?.stop() } catch (_: Exception) {}
+                try { localRecorder?.release() } catch (_: Exception) {}
+                try { localRecognizer?.close() } catch (_: Exception) {}
+                recorder = null
+                recognizer = null
             }
-        } catch (e: Exception) {
-            events.onError("شروع موتور فارسی ممکن نشد: ${e.localizedMessage ?: "خطای ناشناخته"}")
         }
     }
 
     fun stop() {
-        try { speech?.stop() } catch (_: Exception) { }
-        try { speech?.shutdown() } catch (_: Exception) { }
-        speech = null
+        capturing.set(false)
+        try { recorder?.stop() } catch (_: Exception) {}
     }
+
     fun close() {
         stop()
-        try { model?.close() } catch (_: Exception) { }
+        try { model?.close() } catch (_: Exception) {}
         model = null
-        executor.shutdown()
+        prepareExecutor.shutdown()
+        audioExecutor.shutdown()
     }
+
     private fun parseText(json: String?): String = try {
         JSONObject(json ?: "{}").optString("text", "").trim()
     } catch (_: Exception) { "" }
 
-    // Vosk partial hypotheses use the JSON key "partial", not "text".
     private fun parsePartial(json: String?): String = try {
         JSONObject(json ?: "{}").optString("partial", "").trim()
     } catch (_: Exception) { "" }
