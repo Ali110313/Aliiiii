@@ -74,6 +74,11 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
 
     fun beginVoskListening() {
         if (!listening) return
+        mainHandler.postDelayed({
+            if (listening && partialText.isBlank() && customerText.isBlank()) {
+                status = "میکروفون در حالت شنیدن است، اما هنوز هیچ متن فارسی دریافت نشده؛ گوشی دوم را نزدیک بلندگوی گوشی اول بگذارید و واضح صحبت کنید. اگر ادامه داشت، مجوز/میکروفون را بررسی می‌کنیم."
+            }
+        }, 8000)
         engine.start(object : PersianVoskEngine.Events {
             override fun onPartial(text: String) {
                 mainHandler.post {
@@ -168,11 +173,12 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
             Divider()
             Text("متن مکالمه", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             OutlinedTextField(
-                value = customerText, onValueChange = { customerText = it; analyze(it) },
+                value = if (partialText.isNotBlank()) (customerText + " " + partialText).trim() else customerText,
+                onValueChange = { customerText = it; partialText = ""; analyze(it) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 125.dp),
                 placeholder = { Text("متن تشخیص‌داده‌شده یا خلاصه مکالمه…") }
             )
-            if (partialText.isNotBlank()) Text("در حال شنیدن: $partialText", color = MaterialTheme.colorScheme.primary)
+            if (partialText.isNotBlank()) Text("پیش‌نمایش زنده گفتار (هنوز نهایی نشده): $partialText", color = MaterialTheme.colorScheme.primary)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(onClick = { analyze(customerText) }, enabled = customerText.isNotBlank(), modifier = Modifier.weight(1f)) { Text("تحلیل مجدد") }
                 OutlinedButton(onClick = { customerText = ""; partialText = ""; answer = "در انتظار مکالمه بعدی…"; category = "عمومی"; confidence = "—"; nextQuestions = emptyList(); status = "متن مکالمه پاک شد." }, modifier = Modifier.weight(1f)) { Text("پاک‌کردن متن") }
