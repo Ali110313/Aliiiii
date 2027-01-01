@@ -151,7 +151,7 @@ private fun LiveCopilotScreen(micGranted: Boolean, requestMic: () -> Unit) {
         status = "در حال آماده‌سازی موتور فارسی آفلاین…"
         // Diagnostic watchdog: if the initial state survives, the preparation callback/worker did not report progress.
         mainHandler.postDelayed({
-            if (listening && !audioStarted && status == "در حال آماده‌سازی موتور فارسی آفلاین…") {
+            if (listening && !audioStarted && (status == "در حال آماده‌سازی موتور فارسی آفلاین…" || status.startsWith("درخواست آماده‌سازی موتور فارسی ثبت شد"))) {
                 status = "پس از ۲۰ ثانیه هیچ مرحله‌ای از آماده‌سازی گزارش نشد؛ احتمال توقف صف پردازش یا اجرای موتور وجود دارد. برنامه را متوقف و دوباره اجرا کنید؛ اگر تکرار شد، متن همین وضعیت را ارسال کنید."
             }
         }, 20_000L)
